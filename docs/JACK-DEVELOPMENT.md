@@ -98,6 +98,13 @@ into remote model discovery. The standard `GET /v1/models` also includes a
 configured Fast alias when its base model is available in the requesting
 group. The existing Fast/Flex policy still applies.
 
+To apply Fast automatically in one channel, map an incoming model such as
+`gpt-6.1-terra` or `gpt-6.2-astra` to its configured target alias
+`gpt-6.2-astra-fast`. Keep the target alias mapping to `gpt-6.2-astra` and
+its price card. Both estimates and usage charges use the target alias's pricing.
+Remove the incoming mapping to restore ordinary routing. Only the configured
+Fast alias is resolved a second time.
+
 ## Gateway concurrency wakeups
 
 The HTTP gateway wait helper subscribes to process-local user/account slot

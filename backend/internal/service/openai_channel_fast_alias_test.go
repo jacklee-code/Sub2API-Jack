@@ -108,3 +108,66 @@ func TestOpenAIChannelFastAliasWebSocketTurnTier(t *testing.T) {
 		require.Equal(t, expected, gjson.GetBytes(body, "service_tier").String())
 	}
 }
+
+func TestOpenAIChannelFastTargetSettlementAndRemoval(t *testing.T) {
+	const base = "gpt-6.2-astra"
+	const alias = base + "-fast"
+	const terra = "gpt-6.1-terra"
+	ctx := context.Background()
+	groupID := int64(1)
+	routes := map[string]string{alias: base}
+	channel := Channel{
+		ID: 11, Status: StatusActive, GroupIDs: []int64{groupID}, BillingModelSource: BillingModelSourceRequested,
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: routes},
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, FastMultiplier: pricingMultiplier(3)}},
+	}
+	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
+	logs := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(logs, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+	svc.channelService = channels
+	svc.resolver = NewModelPricingResolver(channels, svc.billingService)
+	deps := inflightEstimateDeps{billing: svc.billingService, resolver: svc.resolver, resolveMapping: channels.ResolveChannelMapping}
+	key := &APIKey{ID: 8, User: &User{ID: 2}, GroupID: &groupID, Group: &Group{ID: groupID, RateMultiplier: 1, Platform: PlatformOpenAI}}
+	type charges struct{ settled, reserved float64 }
+	charge := func(model, upstream, tier string) charges {
+		t.Helper()
+		m := channels.ResolveChannelMapping(ctx, groupID, model)
+		require.Equal(t, upstream, m.MappedModel)
+		require.Equal(t, tier, m.OpenAIServiceTier)
+		body, err := m.ApplyOpenAIServiceTier([]byte(`{}`))
+		require.NoError(t, err)
+		result := &OpenAIForwardResult{Model: upstream, UpstreamModel: upstream, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}}
+		if sent := gjson.GetBytes(body, "service_tier").String(); sent != "" {
+			result.ServiceTier = &sent
+		}
+		err = svc.RecordUsage(ctx, &OpenAIRecordUsageInput{APIKey: key, User: key.User, Account: &Account{ID: 3, Platform: PlatformOpenAI},
+			Result: result, ChannelUsageFields: m.ToUsageFields(model, upstream)})
+		require.NoError(t, err)
+		require.Equal(t, model, logs.lastLog.RequestedModel)
+		require.Positive(t, logs.lastLog.ActualCost)
+		require.InDelta(t, logs.lastLog.ActualCost, userRepo.lastAmount, 1e-12)
+		estimate, ok := deps.estimate(ctx, key, InflightEstimateRequest{Model: model, BodyBytes: 4000, MaxTokens: 500})
+		require.True(t, ok)
+		return charges{logs.lastLog.ActualCost, estimate}
+	}
+	astraNormal := charge(base, base, "")
+	terraNormal := charge(terra, terra, "")
+	direct := charge(alias, base, OpenAIFastTierPriority)
+	require.InDelta(t, 3*astraNormal.settled, direct.settled, 1e-12)
+	require.InDelta(t, 3*astraNormal.reserved, direct.reserved, 1e-12)
+	require.NotEqual(t, astraNormal.settled, terraNormal.settled)
+	for _, model := range []string{base, terra} {
+		routes[model] = alias
+	}
+	channels.InvalidateCache()
+	require.Equal(t, direct, charge(base, base, OpenAIFastTierPriority))
+	require.Equal(t, direct, charge(terra, base, OpenAIFastTierPriority))
+	require.Empty(t, channels.ResolveChannelMapping(ctx, groupID+1, terra).OpenAIServiceTier)
+	delete(routes, terra)
+	delete(routes, base)
+	channels.InvalidateCache()
+	require.Equal(t, terraNormal, charge(terra, terra, ""))
+	require.Equal(t, astraNormal, charge(base, base, ""))
+	require.Equal(t, direct, charge(alias, base, OpenAIFastTierPriority))
+}
