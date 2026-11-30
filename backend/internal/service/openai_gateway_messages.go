@@ -171,6 +171,9 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	if containsBetaToken(c.GetHeader("anthropic-beta"), claude.BetaFastMode) {
 		responsesReq.ServiceTier = "priority"
 	}
+	if tier, ok := ctx.Value(channelOpenAIServiceTierKey{}).(string); ok {
+		responsesReq.ServiceTier = tier
+	}
 
 	// 3c. ChatGPT/Codex accounts whose model supports tool_search get Claude
 	// Code's ToolSearch as the native protocol, keeping deferred tools out of

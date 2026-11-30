@@ -653,14 +653,14 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower); mapped != "" {
 		result.MappedModel = mapped
 		result.Mapped = true
-		if openAIChannelFastAliasTarget(lk, groupID, modelLower) != "" {
-			result.OpenAIServiceTier = OpenAIFastTierPriority
+		if _, tier := openAIChannelSpeedAliasTarget(lk, groupID, modelLower); tier != "" {
+			result.OpenAIServiceTier = tier
 			result.BillingModelSource = BillingModelSourceRequested
-		} else if base := openAIChannelFastAliasTarget(lk, groupID, mapped); base != "" {
+		} else if base, tier := openAIChannelSpeedAliasTarget(lk, groupID, mapped); base != "" {
 			// Resolve only a configured speed alias, never arbitrary mapping chains.
 			result.FastTargetAlias = mapped
 			result.MappedModel = base
-			result.OpenAIServiceTier = OpenAIFastTierPriority
+			result.OpenAIServiceTier = tier
 			result.BillingModelSource = BillingModelSourceChannelMapped
 		}
 	}

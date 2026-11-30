@@ -83,7 +83,7 @@ func TestOpenAIChannelFastAliasRoutingAndPricing(t *testing.T) {
 	gateway := &OpenAIGatewayService{channelService: channels}
 	manifest, err := BuildCodexModelsManifest([]string{"gpt-6.2-sol", "gpt-6.2-astra"})
 	require.NoError(t, err)
-	manifest, changed, err := gateway.addOpenAIChannelFastAliases(ctx, group, manifest)
+	manifest, changed, err := gateway.addOpenAIChannelFastAliases(ctx, group, manifest, nil)
 	require.NoError(t, err)
 	require.True(t, changed)
 	base := gjson.GetBytes(manifest, `models.#(slug=="gpt-6.2-sol")`)
@@ -92,6 +92,81 @@ func TestOpenAIChannelFastAliasRoutingAndPricing(t *testing.T) {
 	require.Equal(t, base.Get("supported_reasoning_levels").Raw, alias.Get("supported_reasoning_levels").Raw)
 	require.Equal(t, base.Get("context_window").Int(), alias.Get("context_window").Int())
 	require.False(t, gjson.GetBytes(manifest, `models.#(slug=="gpt-6.2-astra-fast")`).Exists())
+}
+
+func TestOpenAIChannelUltraFastDiscoveryRequiresTierPricing(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(1)
+	bases := []string{"gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-astra"}
+	routes := map[string]string{"gpt-6.2-astra-fast": "gpt-6.2-astra"}
+	channel := Channel{ID: 11, Status: StatusActive, GroupIDs: []int64{groupID},
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: routes},
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformOpenAI, Models: []string{"gpt-6.2-astra-fast"}, FastMultiplier: pricingMultiplier(3)},
+			{Platform: PlatformOpenAI, Models: []string{"gpt-6.2-astra-ultrafast", "gpt-6.1-terra-ultrafast", "gpt-6-astra-ultrafast"}, UltrafastMultiplier: pricingMultiplier(5)},
+			{Platform: PlatformOpenAI, Models: []string{"gpt-6.1-sol-ultrafast"}, FastMultiplier: pricingMultiplier(3)},
+		},
+	}
+	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
+	accounts := []Account{{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "promax"}}}
+	standard := &GatewayService{channelService: channels, accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{groupID: accounts}}}
+	gateway := &OpenAIGatewayService{channelService: channels}
+	group := &Group{ID: groupID, Platform: PlatformOpenAI}
+	body, err := BuildCodexModelsManifest(bases)
+	require.NoError(t, err)
+	checkCatalogs := func(want ...string) {
+		t.Helper()
+		ids := standard.AppendOpenAIChannelFastModelIDs(ctx, &groupID, bases)
+		require.ElementsMatch(t, append(append([]string{}, bases...), want...), ids)
+		catalog, _, err := gateway.addOpenAIChannelFastAliases(ctx, group, body, accounts)
+		require.NoError(t, err)
+		var slugs []string
+		for _, entry := range gjson.GetBytes(catalog, "models").Array() {
+			slugs = append(slugs, entry.Get("slug").String())
+		}
+		require.ElementsMatch(t, ids, slugs)
+	}
+	checkCatalogs("gpt-6.2-astra-fast")
+	for _, base := range bases[:4] {
+		routes[base+"-ultrafast"] = base
+	}
+	channels.InvalidateCache()
+	checkCatalogs("gpt-6.2-astra-fast", "gpt-6.2-astra-ultrafast")
+	for _, base := range bases[1:] {
+		require.Empty(t, channels.ResolveChannelMapping(ctx, groupID, base+"-ultrafast").OpenAIServiceTier)
+	}
+}
+
+func TestChannelUltraFastSolRespectsGroupAndSelectedAccount(t *testing.T) {
+	const base = "gpt-6.2-sol"
+	const alias = base + "-ultrafast"
+	ctx := context.Background()
+	pro := Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "pro"}}
+	lite := Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "prolite"}}
+	repo := codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{1: {pro}, 2: {lite}}}
+	channels := newTestChannelService(makeStandardRepo(Channel{
+		ID: 3, GroupIDs: []int64{1, 2}, Status: StatusActive,
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: {alias: base, "gpt-6.1-terra": alias}},
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, UltrafastMultiplier: pricingMultiplier(4)}},
+	}, map[int64]string{1: PlatformOpenAI, 2: PlatformOpenAI}))
+	gateway := &OpenAIGatewayService{accountRepo: repo, channelService: channels}
+	list := &GatewayService{accountRepo: repo, channelService: channels}
+	manifest, err := BuildCodexModelsManifest([]string{base})
+	require.NoError(t, err)
+	for _, id := range []int64{1, 2} {
+		entitled := id == 1
+		items := list.AppendOpenAIChannelFastModelIDs(ctx, &id, []string{base})
+		require.Equal(t, entitled, len(items) == 2)
+		body, _, err := gateway.addOpenAIChannelFastAliases(ctx, &Group{ID: id, Platform: PlatformOpenAI}, manifest, repo.byGroup[id])
+		require.NoError(t, err)
+		require.Equal(t, entitled, gjson.GetBytes(body, `models.#(slug=="gpt-6.2-sol-ultrafast")`).Exists())
+		for _, model := range []string{alias, "gpt-6.1-terra"} {
+			m, restricted := gateway.ResolveChannelMappingAndRestrict(ctx, &id, model)
+			require.Equal(t, !entitled, restricted)
+			require.True(t, m.AllowsSpeedAccount(&pro))
+			require.False(t, m.AllowsSpeedAccount(&lite))
+		}
+	}
 }
 
 func TestOpenAIChannelFastAliasWebSocketTurnTier(t *testing.T) {
@@ -110,8 +185,13 @@ func TestOpenAIChannelFastAliasWebSocketTurnTier(t *testing.T) {
 }
 
 func TestOpenAIChannelFastTargetSettlementAndRemoval(t *testing.T) {
+	t.Run("Fast", func(t *testing.T) { testChannelSpeedSettlement(t, "-fast", OpenAIFastTierPriority, 3) })
+	t.Run("Ultra Fast", func(t *testing.T) { testChannelSpeedSettlement(t, "-ultrafast", OpenAIFastTierUltrafast, 4.5) })
+}
+
+func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate float64) {
 	const base = "gpt-6.2-astra"
-	const alias = base + "-fast"
+	alias := base + suffix
 	const terra = "gpt-6.1-terra"
 	ctx := context.Background()
 	groupID := int64(1)
@@ -119,7 +199,7 @@ func TestOpenAIChannelFastTargetSettlementAndRemoval(t *testing.T) {
 	channel := Channel{
 		ID: 11, Status: StatusActive, GroupIDs: []int64{groupID}, BillingModelSource: BillingModelSourceRequested,
 		ModelMapping: map[string]map[string]string{PlatformOpenAI: routes},
-		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, FastMultiplier: pricingMultiplier(3)}},
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, FastMultiplier: pricingMultiplier(3), UltrafastMultiplier: pricingMultiplier(4.5)}},
 	}
 	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
 	logs := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -135,8 +215,9 @@ func TestOpenAIChannelFastTargetSettlementAndRemoval(t *testing.T) {
 		m := channels.ResolveChannelMapping(ctx, groupID, model)
 		require.Equal(t, upstream, m.MappedModel)
 		require.Equal(t, tier, m.OpenAIServiceTier)
-		body, err := m.ApplyOpenAIServiceTier([]byte(`{}`))
+		body, err := m.ApplyOpenAIServiceTier([]byte(`{"reasoning":{"effort":"high"}}`))
 		require.NoError(t, err)
+		require.Equal(t, "high", gjson.GetBytes(body, "reasoning.effort").String())
 		result := &OpenAIForwardResult{Model: upstream, UpstreamModel: upstream, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}}
 		if sent := gjson.GetBytes(body, "service_tier").String(); sent != "" {
 			result.ServiceTier = &sent
@@ -153,21 +234,21 @@ func TestOpenAIChannelFastTargetSettlementAndRemoval(t *testing.T) {
 	}
 	astraNormal := charge(base, base, "")
 	terraNormal := charge(terra, terra, "")
-	direct := charge(alias, base, OpenAIFastTierPriority)
-	require.InDelta(t, 3*astraNormal.settled, direct.settled, 1e-12)
-	require.InDelta(t, 3*astraNormal.reserved, direct.reserved, 1e-12)
+	direct := charge(alias, base, tierValue)
+	require.InDelta(t, rate*astraNormal.settled, direct.settled, 1e-12)
+	require.InDelta(t, rate*astraNormal.reserved, direct.reserved, 1e-12)
 	require.NotEqual(t, astraNormal.settled, terraNormal.settled)
 	for _, model := range []string{base, terra} {
 		routes[model] = alias
 	}
 	channels.InvalidateCache()
-	require.Equal(t, direct, charge(base, base, OpenAIFastTierPriority))
-	require.Equal(t, direct, charge(terra, base, OpenAIFastTierPriority))
+	require.Equal(t, direct, charge(base, base, tierValue))
+	require.Equal(t, direct, charge(terra, base, tierValue))
 	require.Empty(t, channels.ResolveChannelMapping(ctx, groupID+1, terra).OpenAIServiceTier)
 	delete(routes, terra)
 	delete(routes, base)
 	channels.InvalidateCache()
 	require.Equal(t, terraNormal, charge(terra, terra, ""))
 	require.Equal(t, astraNormal, charge(base, base, ""))
-	require.Equal(t, direct, charge(alias, base, OpenAIFastTierPriority))
+	require.Equal(t, direct, charge(alias, base, tierValue))
 }

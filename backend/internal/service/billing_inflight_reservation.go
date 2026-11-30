@@ -571,7 +571,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			return 0
 		}
 		rate := textRate
-		if strings.HasSuffix(strings.ToLower(model), "-fast") &&
+		if hasOpenAIChannelSpeedSuffix(model) &&
 			apiKey != nil && apiKey.GroupID != nil && d.resolveMapping != nil {
 			mapping := d.resolveMapping(ctx, *apiKey.GroupID, req.Model)
 			if mapping.OpenAIServiceTier != "" && (strings.EqualFold(model, req.Model) || model == mapping.FastTargetAlias) {
