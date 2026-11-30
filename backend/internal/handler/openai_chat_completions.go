@@ -114,12 +114,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, restricted := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-	if restricted {
-		h.errorResponse(c, http.StatusForbidden, "permission_error", channelUltraUnavailable)
-		return
-	}
-
+	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	forwardBody := openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 	forwardBody, err = channelMapping.ApplyOpenAIServiceTier(forwardBody)
 	if err != nil {
@@ -236,9 +231,6 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 			return
-		}
-		if skipUnavailableSpeedAccount(channelMapping, selection, failedAccountIDs) {
-			continue
 		}
 		account := selection.Account
 		maxAccountSwitches = max(maxAccountSwitches, switchCount+selection.JackReserveRemaining-1)

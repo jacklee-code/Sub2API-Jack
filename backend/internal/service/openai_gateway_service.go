@@ -627,15 +627,7 @@ func (s *OpenAIGatewayService) ResolveChannelMappingAndRestrict(ctx context.Cont
 	if s.channelService == nil {
 		return ChannelMappingResult{MappedModel: model}, false
 	}
-	mapping, restricted := s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
-	if !mapping.needsUltraEntitlement() || restricted {
-		return mapping, restricted
-	}
-	if groupID == nil || s.accountRepo == nil {
-		return mapping, true
-	}
-	accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
-	return mapping, err != nil || !mapping.groupHasSpeedAccount(accounts)
+	return s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
 }
 
 // isCodexImageGenerationBridgeEnabled 决定是否为 Codex 客户端自动注入 hosted

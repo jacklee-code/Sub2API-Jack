@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -51,11 +50,6 @@ func configuredOpenAIChannelSpeedPrice(lk *channelLookup, groupID int64, model s
 	if base == "" || lk.platform != PlatformOpenAI {
 		return "", ""
 	}
-	switch base {
-	case "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna":
-	default:
-		return "", ""
-	}
 	key := channelModelKey{groupID: groupID, platform: PlatformOpenAI, model: model}
 	pricing := lk.cache.pricingByGroupModel[key]
 	if pricing == nil || (pricing.BillingMode != "" && pricing.BillingMode != BillingModeToken) {
@@ -63,52 +57,12 @@ func configuredOpenAIChannelSpeedPrice(lk *channelLookup, groupID int64, model s
 	}
 	multiplier := pricing.FastMultiplier
 	if speed.tier == OpenAIFastTierUltrafast {
-		if !openAIModelSupportsUltrafast(base) {
-			return "", ""
-		}
 		multiplier = pricing.UltrafastMultiplier
 	}
 	if multiplier == nil || *multiplier <= 0 {
 		return "", ""
 	}
 	return base, speed.tier
-}
-
-// GPT-6.2 subscription tiers are account-specific. The catalog and gateway
-// use the same plan/grant check as group-forced Ultrafast.
-func (r ChannelMappingResult) needsUltraEntitlement() bool {
-	return r.OpenAIServiceTier == OpenAIFastTierUltrafast && openai.GPT62ModelID(r.MappedModel) != ""
-}
-
-func (r ChannelMappingResult) AllowsSpeedAccount(a *Account) bool {
-	if !r.needsUltraEntitlement() {
-		return true
-	}
-	if a == nil || !a.IsOpenAI() || !a.IsModelSupported(r.MappedModel) {
-		return false
-	}
-	target := openai.GPT62ModelID(a.GetMappedModel(r.MappedModel))
-	return target != "" && openAIAccountHasGPT62Ultra(a, target)
-}
-
-func (r ChannelMappingResult) groupHasSpeedAccount(accounts []Account) bool {
-	if !r.needsUltraEntitlement() {
-		return true
-	}
-	for i := range accounts {
-		if r.AllowsSpeedAccount(&accounts[i]) {
-			return true
-		}
-	}
-	return false
-}
-
-func openAIAccountHasGPT62Ultra(a *Account, base string) bool {
-	if !a.IsOpenAIOAuthLike() || gpt62PlanIncludesUltrafast(a, base) {
-		return true
-	}
-	metadata, ok := a.GetUpstreamModelMetadata(base)
-	return ok && gjson.GetBytes(metadata.CodexToolCapabilities["service_tiers"], `#(id=="ultrafast")`).Exists()
 }
 
 // A priced alias can itself be redirected. Keep its public slug in the
@@ -140,24 +94,12 @@ func (s *GatewayService) AppendOpenAIChannelFastModelIDs(ctx context.Context, gr
 	}
 
 	var aliases []string
-	var accounts []Account
-	loadedAccounts := false
 	for _, base := range modelIDs {
 		for _, speed := range openAIChannelSpeeds {
 			alias := base + speed.suffix
 			target := openAIChannelCatalogSpeedTarget(lk, *groupID, alias)
 			if target != "" && slices.Contains(modelIDs, target) && !slices.Contains(modelIDs, alias) && !slices.Contains(aliases, alias) {
-				mapping := ChannelMappingResult{MappedModel: target, OpenAIServiceTier: speed.tier}
-				if mapping.needsUltraEntitlement() && !loadedAccounts && s.accountRepo != nil {
-					accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
-					if err != nil {
-						accounts = nil
-					}
-					loadedAccounts = true
-				}
-				if mapping.groupHasSpeedAccount(accounts) {
-					aliases = append(aliases, alias)
-				}
+				aliases = append(aliases, alias)
 			}
 		}
 	}
@@ -197,7 +139,7 @@ func (h *OpenAIWSIngressHooks) applyChannelServiceTier(turn int, body []byte) ([
 	return applyOpenAIChannelServiceTier(body, h.RequestServiceTier(turn))
 }
 
-func (s *OpenAIGatewayService) addOpenAIChannelFastAliases(ctx context.Context, group *Group, body []byte, accounts []Account) ([]byte, bool, error) {
+func (s *OpenAIGatewayService) addOpenAIChannelFastAliases(ctx context.Context, group *Group, body []byte) ([]byte, bool, error) {
 	if s.channelService == nil {
 		return body, false, nil
 	}
@@ -226,8 +168,7 @@ func (s *OpenAIGatewayService) addOpenAIChannelFastAliases(ctx context.Context, 
 		for _, speed := range openAIChannelSpeeds {
 			alias := base + speed.suffix
 			target := openAIChannelCatalogSpeedTarget(lk, group.ID, alias)
-			mapping := ChannelMappingResult{MappedModel: target, OpenAIServiceTier: speed.tier}
-			if target == "" || !visible[target] || !mapping.groupHasSpeedAccount(accounts) || seen[alias] || !group.ModelAllowlist.Allows(alias) {
+			if target == "" || !visible[target] || seen[alias] || !group.ModelAllowlist.Allows(alias) {
 				continue
 			}
 			var descriptor map[string]json.RawMessage
