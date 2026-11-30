@@ -82,10 +82,12 @@ recovery details referenced by that workflow.
 An OpenAI channel can publish a Fast option beside a base model in the Codex
 model picker. Add an exact mapping such as `gpt-6.2-sol-fast` to
 `gpt-6.2-sol` and a token price card for the exact alias with a positive
-**Fast Multiplier**. Supported models are GPT-6.2 Sol and Astra, GPT-6.1
-Sol and Terra, and GPT-6 Sol, Luna and Astra. Each alias can have a different
+**Fast Multiplier**. Fast aliases are channel-configured. After syncing a new
+upstream model that supports priority, add the exact mapping and price card
+on each channel that should list it. No release is required. Each alias can have a different
 multiplier. Without explicit unit prices the alias uses the base model's
-standard token prices from the pricing catalog. Existing group model pricing
+standard token prices from the pricing catalog. If the catalog does not yet price
+the base, set token unit prices on the alias card as well. Existing group model pricing
 still takes precedence.
 
 Allow both model names if the group has a model allowlist. Keep the group's
@@ -115,13 +117,10 @@ speed alias is resolved a second time.
 
 Ultra Fast follows the same channel workflow. Configure an exact
 `<base>-ultrafast` to `<base>` mapping and a positive **Ultra Fast Multiplier**
-on the exact alias token card to publish it. Supported bases are GPT-6 Astra,
-GPT-6.1 Sol, GPT-6.2 Sol and GPT-6.2 Astra. The upstream account must support
-the requested tier. GPT-6.2 aliases require an eligible account in the group
-for listing and admission, and the selected account must also qualify on every
-request or WebSocket model switch. Sol is included with Pro 200, Astra with
-Pro 500; explicit upstream account grants are also recognized. The gateway sends `service_tier=ultrafast` and applies the
-Ultra Fast rate on that card. Without this configuration the gateway adds no
+on the exact alias token card to publish it. Choose channels whose upstream accounts
+can serve the tier. Alias configuration is the administrator's opt-in for any
+base model; the alias route does not infer model or account entitlement. The
+upstream must accept `service_tier=ultrafast` for the chosen account. Without this configuration the gateway adds no
 Ultra Fast alias to its catalogs. Existing Fast/Flex and reasoning policies apply.
 
 ## Gateway concurrency wakeups

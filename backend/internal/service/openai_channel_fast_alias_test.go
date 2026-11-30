@@ -84,7 +84,7 @@ func TestOpenAIChannelFastAliasRoutingAndPricing(t *testing.T) {
 	gateway := &OpenAIGatewayService{channelService: channels}
 	manifest, err := BuildCodexModelsManifest([]string{"gpt-6.2-sol", "gpt-6.2-astra"})
 	require.NoError(t, err)
-	manifest, changed, err := gateway.addOpenAIChannelFastAliases(ctx, group, manifest, nil)
+	manifest, changed, err := gateway.addOpenAIChannelFastAliases(ctx, group, manifest)
 	require.NoError(t, err)
 	require.True(t, changed)
 	base := gjson.GetBytes(manifest, `models.#(slug=="gpt-6.2-sol")`)
@@ -93,6 +93,75 @@ func TestOpenAIChannelFastAliasRoutingAndPricing(t *testing.T) {
 	require.Equal(t, base.Get("supported_reasoning_levels").Raw, alias.Get("supported_reasoning_levels").Raw)
 	require.Equal(t, base.Get("context_window").Int(), alias.Get("context_window").Int())
 	require.False(t, gjson.GetBytes(manifest, `models.#(slug=="gpt-6.2-astra-fast")`).Exists())
+}
+
+func TestOpenAIChannelConfiguredSpeedForNewUpstreamModel(t *testing.T) {
+	for _, speed := range openAIChannelSpeeds {
+		t.Run(speed.label, func(t *testing.T) { testNewUpstreamSpeed(t, speed) })
+	}
+}
+
+func testNewUpstreamSpeed(t *testing.T, speed openAIChannelSpeed) {
+	const base = "gpt-6.5-astra"
+	alias := base + speed.suffix
+	ctx := context.Background()
+	id := int64(1)
+	routes := map[string]string{}
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{id}, BillingModelSource: BillingModelSourceSpeedMapping,
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: routes},
+	}
+	repo := makeStandardRepo(channel, map[int64]string{id: PlatformOpenAI})
+	repo.listAllFn = func(context.Context) ([]Channel, error) { return []Channel{channel}, nil }
+	cs := newTestChannelService(repo)
+	list := &GatewayService{channelService: cs}
+	gateway := &OpenAIGatewayService{channelService: cs}
+	group := &Group{ID: id, Platform: PlatformOpenAI}
+	models := []string{base}
+	manifest, err := BuildCodexModelsManifest(models)
+	require.NoError(t, err)
+	check := func(enabled bool) {
+		t.Helper()
+		m := cs.ResolveChannelMapping(ctx, id, alias)
+		require.Equal(t, enabled, m.OpenAIServiceTier == speed.tier)
+		ids := list.AppendOpenAIChannelFastModelIDs(ctx, &id, models)
+		want := []string{base}
+		if enabled {
+			want = append(want, alias)
+		}
+		require.Equal(t, want, ids)
+		body, _, err := gateway.addOpenAIChannelFastAliases(ctx, group, manifest)
+		require.NoError(t, err)
+		require.Equal(t, enabled, gjson.GetBytes(body, `models.#(slug=="`+alias+`")`).Exists())
+	}
+	check(false)
+	routes[alias] = base
+	cs.InvalidateCache()
+	check(false)
+	card := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{alias}}
+	if speed.tier == OpenAIFastTierUltrafast {
+		card.UltrafastMultiplier = pricingMultiplier(3)
+	} else {
+		card.FastMultiplier = pricingMultiplier(3)
+	}
+	channel.ModelPricing = append(channel.ModelPricing, card)
+	routes["gpt-6.1-terra"] = alias
+	cs.InvalidateCache()
+	check(true)
+	require.Equal(t, []string{"gpt-6.1-terra"}, list.AppendOpenAIChannelFastModelIDs(ctx, &id, []string{"gpt-6.1-terra"}))
+	m := cs.ResolveChannelMapping(ctx, id, "gpt-6.1-terra")
+	require.Equal(t, base, m.MappedModel)
+	require.Equal(t, alias, m.FastTargetAlias)
+	body, err := m.ApplyOpenAIServiceTier([]byte(`{"reasoning":{"effort":"high"}}`))
+	require.NoError(t, err)
+	require.Equal(t, speed.tier, gjson.GetBytes(body, "service_tier").String())
+	billing := &BillingService{pricingService: &PricingService{pricingData: map[string]*LiteLLMModelPricing{base: {InputCostPerToken: 2e-6, OutputCostPerToken: 10e-6}}}}
+	prices := NewModelPricingResolver(cs, billing).Resolve(ctx, PricingInput{Model: alias, GroupID: &id})
+	require.NotNil(t, prices.BasePricing)
+	cost := billing.computeTokenBreakdown(prices.BasePricing, UsageTokens{InputTokens: 1000, OutputTokens: 500}, 1, m.OpenAIServiceTier, false)
+	require.InDelta(t, 3*(1000*2e-6+500*10e-6), cost.ActualCost, 1e-12)
+	delete(routes, alias)
+	cs.InvalidateCache()
+	check(false)
 }
 
 func TestOpenAIChannelUltraFastDiscoveryRequiresTierPricing(t *testing.T) {
@@ -109,8 +178,7 @@ func TestOpenAIChannelUltraFastDiscoveryRequiresTierPricing(t *testing.T) {
 		},
 	}
 	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
-	accounts := []Account{{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "promax"}}}
-	standard := &GatewayService{channelService: channels, accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{groupID: accounts}}}
+	standard := &GatewayService{channelService: channels}
 	gateway := &OpenAIGatewayService{channelService: channels}
 	group := &Group{ID: groupID, Platform: PlatformOpenAI}
 	body, err := BuildCodexModelsManifest(bases)
@@ -119,7 +187,7 @@ func TestOpenAIChannelUltraFastDiscoveryRequiresTierPricing(t *testing.T) {
 		t.Helper()
 		ids := standard.AppendOpenAIChannelFastModelIDs(ctx, &groupID, bases)
 		require.ElementsMatch(t, append(append([]string{}, bases...), want...), ids)
-		catalog, _, err := gateway.addOpenAIChannelFastAliases(ctx, group, body, accounts)
+		catalog, _, err := gateway.addOpenAIChannelFastAliases(ctx, group, body)
 		require.NoError(t, err)
 		var slugs []string
 		for _, entry := range gjson.GetBytes(catalog, "models").Array() {
@@ -132,13 +200,13 @@ func TestOpenAIChannelUltraFastDiscoveryRequiresTierPricing(t *testing.T) {
 		routes[base+"-ultrafast"] = base
 	}
 	channels.InvalidateCache()
-	checkCatalogs("gpt-6.2-astra-fast", "gpt-6.2-astra-ultrafast")
-	for _, base := range bases[1:] {
+	checkCatalogs("gpt-6.2-astra-fast", "gpt-6.2-astra-ultrafast", "gpt-6.1-terra-ultrafast")
+	for _, base := range []string{bases[1], bases[3], bases[4]} {
 		require.Empty(t, channels.ResolveChannelMapping(ctx, groupID, base+"-ultrafast").OpenAIServiceTier)
 	}
 }
 
-func TestChannelUltraFastSolRespectsGroupAndSelectedAccount(t *testing.T) {
+func TestChannelUltraFastSolUsesChannelOptInForEitherPlan(t *testing.T) {
 	const base = "gpt-6.2-sol"
 	const alias = base + "-ultrafast"
 	ctx := context.Background()
@@ -155,17 +223,16 @@ func TestChannelUltraFastSolRespectsGroupAndSelectedAccount(t *testing.T) {
 	manifest, err := BuildCodexModelsManifest([]string{base})
 	require.NoError(t, err)
 	for _, id := range []int64{1, 2} {
-		entitled := id == 1
+
 		items := list.AppendOpenAIChannelFastModelIDs(ctx, &id, []string{base})
-		require.Equal(t, entitled, len(items) == 2)
-		body, _, err := gateway.addOpenAIChannelFastAliases(ctx, &Group{ID: id, Platform: PlatformOpenAI}, manifest, repo.byGroup[id])
+		require.Contains(t, items, alias)
+		body, _, err := gateway.addOpenAIChannelFastAliases(ctx, &Group{ID: id, Platform: PlatformOpenAI}, manifest)
 		require.NoError(t, err)
-		require.Equal(t, entitled, gjson.GetBytes(body, `models.#(slug=="gpt-6.2-sol-ultrafast")`).Exists())
+		require.True(t, gjson.GetBytes(body, `models.#(slug=="gpt-6.2-sol-ultrafast")`).Exists())
 		for _, model := range []string{alias, "gpt-6.1-terra"} {
 			m, restricted := gateway.ResolveChannelMappingAndRestrict(ctx, &id, model)
-			require.Equal(t, !entitled, restricted)
-			require.True(t, m.AllowsSpeedAccount(&pro))
-			require.False(t, m.AllowsSpeedAccount(&lite))
+			require.False(t, restricted)
+			require.Equal(t, OpenAIFastTierUltrafast, m.OpenAIServiceTier)
 		}
 	}
 }
@@ -263,13 +330,12 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	routes[alias] = solAlias
 	channels.InvalidateCache()
 	require.Equal(t, direct, charge(alias, sol, tierValue))
-	accounts := []Account{{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "promax"}}}
-	list := &GatewayService{channelService: channels, accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{groupID: accounts}}}
+	list := &GatewayService{channelService: channels}
 	require.Contains(t, list.AppendOpenAIChannelFastModelIDs(ctx, &groupID, []string{base, sol}), alias)
 	require.NotContains(t, list.AppendOpenAIChannelFastModelIDs(ctx, &groupID, []string{base}), alias)
 	manifest, err := BuildCodexModelsManifest([]string{base, sol})
 	require.NoError(t, err)
-	body, _, err := svc.addOpenAIChannelFastAliases(ctx, key.Group, manifest, accounts)
+	body, _, err := svc.addOpenAIChannelFastAliases(ctx, key.Group, manifest)
 	require.NoError(t, err)
 	require.True(t, gjson.GetBytes(body, "models.#(slug==\""+alias+"\")").Exists())
 
