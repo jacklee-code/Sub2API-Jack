@@ -133,6 +133,28 @@ describe('ChannelsView expose response model', () => {
     wrapper.unmount()
   })
 
+  it('selects and persists the speed mapping billing basis independently of routing visibility', async () => {
+    stored = [makeChannel({ expose_response_model: false })]
+    const wrapper = mountView()
+    await flushPromises()
+    await clickButton(wrapper, 'common.edit')
+    const select = wrapper.getComponent('[data-testid="channel-billing-basis"]')
+    expect(select.props('options')).toContainEqual({
+      value: 'speed_mapping', label: 'admin.channels.form.billingModelSourceSpeedMapping'
+    })
+    select.vm.$emit('update:modelValue', 'speed_mapping')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.channels.form.billingModelSourceSpeedMappingHint')
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel.mock.calls[0][1]).toMatchObject({
+      billing_model_source: 'speed_mapping', features_config: { expose_response_model: false }
+    })
+    await clickButton(wrapper, 'common.edit')
+    expect(wrapper.getComponent('[data-testid="channel-billing-basis"]').props('modelValue')).toBe('speed_mapping')
+    wrapper.unmount()
+  })
+
   it('turns the toggle off on update while preserving other features', async () => {
     stored = [makeChannel({ expose_response_model: true, future_feature: { enabled: true } })]
     const wrapper = mountView()

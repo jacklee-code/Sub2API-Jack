@@ -200,12 +200,14 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	groupID := int64(1)
 	routes := map[string]string{alias: base, solAlias: sol}
 	channel := Channel{
-		ID: 11, Status: StatusActive, GroupIDs: []int64{groupID}, BillingModelSource: BillingModelSourceRequested,
+		ID: 11, Status: StatusActive, GroupIDs: []int64{groupID}, BillingModelSource: BillingModelSourceSpeedMapping,
 		ModelMapping: map[string]map[string]string{PlatformOpenAI: routes},
 		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, FastMultiplier: pricingMultiplier(3), UltrafastMultiplier: pricingMultiplier(4.5)},
 			{Platform: PlatformOpenAI, Models: []string{solAlias}, FastMultiplier: pricingMultiplier(2.5), UltrafastMultiplier: pricingMultiplier(3.5)}},
 	}
-	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
+	repo := makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI})
+	repo.listAllFn = func(context.Context) ([]Channel, error) { return []Channel{channel}, nil }
+	channels := newTestChannelService(repo)
 	logs := &openAIRecordUsageLogRepoStub{inserted: true}
 	userRepo := &openAIRecordUsageUserRepoStub{}
 	svc := newOpenAIRecordUsageServiceForTest(logs, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
@@ -300,6 +302,32 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 		routes[alias], routes[solAlias] = base, alias
 		channels.InvalidateCache()
 		require.Equal(t, want, charge(solAlias, base, tierValue))
+	}
+
+	// The original requested-model mode uses the source card even if the
+	// destination is more expensive. An ordinary source still pays its own
+	// effective service-tier rate when forwarding through a speed alias.
+	channel.BillingModelSource = BillingModelSourceRequested
+	routes[alias], routes[solAlias] = base, sol
+	channel.ModelPricing = append(channel.ModelPricing, ChannelModelPricing{
+		Platform: PlatformOpenAI, Models: []string{base}, FastMultiplier: pricingMultiplier(5), UltrafastMultiplier: pricingMultiplier(5)})
+	channels.InvalidateCache()
+	requestedBase := charge(base, base, "")
+	requestedSol := charge(solAlias, sol, tierValue)
+	routes[solAlias] = alias
+	routes[base] = alias
+	channels.InvalidateCache()
+	require.Equal(t, requestedSol, charge(solAlias, base, tierValue))
+	routes[solAlias], routes[base] = sol, solAlias
+	channels.InvalidateCache()
+	requestedPlain := charge(base, sol, tierValue)
+	require.InDelta(t, 5*requestedBase.settled, requestedPlain.settled, 1e-12)
+	require.InDelta(t, 5*requestedBase.reserved, requestedPlain.reserved, 1e-12)
+	routes[base] = sol
+	for _, policy := range []string{BillingModelSourceRequested, BillingModelSourceSpeedMapping} {
+		channel.BillingModelSource = policy
+		channels.InvalidateCache()
+		require.Equal(t, requestedBase, charge(base, sol, ""))
 	}
 
 }

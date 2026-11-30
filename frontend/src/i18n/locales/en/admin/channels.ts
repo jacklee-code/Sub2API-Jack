@@ -199,6 +199,8 @@ export default {
         billingModelSourceRequested: 'Bill by requested model',
         billingModelSourceUpstream: 'Bill by final upstream model',
         billingModelSourceResponse: 'Bill by upstream response model',
+        billingModelSourceSpeedMapping: 'Speed mapping (higher cost within the same tier)',
+        billingModelSourceSpeedMappingHint: 'Ordinary mappings bill the requested model. A mapped Fast or Ultra Fast alias uses its target price. When both aliases have price cards for the same speed tier, compute both charges for the actual usage and bill the higher one once.',
         billingModelSourceHint: 'Controls which model name is used for pricing lookup',
         selectedCount: '{count} selected',
         searchGroups: 'Search groups...',
