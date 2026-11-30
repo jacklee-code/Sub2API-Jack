@@ -111,7 +111,15 @@ type ChannelMappingResult struct {
 	ChannelID          int64  // 渠道 ID（0 = 无渠道关联）
 	Mapped             bool   // 是否发生了映射
 	BillingModelSource string // 计费模型来源（"requested" / "upstream" / "channel_mapped" / "response_model"）
+	FastTargetAlias    string // Configured target alias used for channel pricing before forwarding its base.
 	OpenAIServiceTier  string // Explicit OpenAI speed alias, scoped to this channel.
+}
+
+func (r ChannelMappingResult) channelPricingModel() string {
+	if r.FastTargetAlias != "" {
+		return r.FastTargetAlias
+	}
+	return r.MappedModel
 }
 
 // BuildModelMappingChain 根据映射结果和上游实际模型构建映射链描述。
@@ -125,6 +133,9 @@ func (r ChannelMappingResult) BuildModelMappingChain(reqModel, upstreamModel str
 		}
 		return ""
 	}
+	if r.FastTargetAlias != "" {
+		reqModel += "→" + r.FastTargetAlias
+	}
 	if upstreamModel != "" && upstreamModel != r.MappedModel {
 		return reqModel + "→" + r.MappedModel + "→" + upstreamModel
 	}
@@ -135,7 +146,7 @@ func (r ChannelMappingResult) BuildModelMappingChain(reqModel, upstreamModel str
 func (r ChannelMappingResult) ToUsageFields(reqModel, upstreamModel string) ChannelUsageFields {
 	channelMappedModel := reqModel
 	if r.Mapped {
-		channelMappedModel = r.MappedModel
+		channelMappedModel = r.channelPricingModel()
 	}
 	return ChannelUsageFields{
 		ChannelID:          r.ChannelID,
@@ -645,6 +656,12 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 		if openAIChannelFastAliasTarget(lk, groupID, modelLower) != "" {
 			result.OpenAIServiceTier = OpenAIFastTierPriority
 			result.BillingModelSource = BillingModelSourceRequested
+		} else if base := openAIChannelFastAliasTarget(lk, groupID, mapped); base != "" {
+			// Resolve only a configured speed alias, never arbitrary mapping chains.
+			result.FastTargetAlias = mapped
+			result.MappedModel = base
+			result.OpenAIServiceTier = OpenAIFastTierPriority
+			result.BillingModelSource = BillingModelSourceChannelMapped
 		}
 	}
 

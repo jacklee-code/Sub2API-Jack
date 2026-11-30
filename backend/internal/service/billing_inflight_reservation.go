@@ -476,6 +476,9 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	}
 	if deps.resolveMapping != nil {
 		m := deps.resolveMapping(ctx, *apiKey.GroupID, model)
+		if m.FastTargetAlias != "" {
+			return []string{m.FastTargetAlias}, []string{m.MappedModel}, m.MappedModel
+		}
 		if mapped := m.MappedModel; mapped != "" && mapped != model {
 			upstreamInput = mapped
 			if m.BillingModelSource == BillingModelSourceRequested {
@@ -568,10 +571,10 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			return 0
 		}
 		rate := textRate
-		if strings.EqualFold(model, req.Model) && strings.HasSuffix(strings.ToLower(model), "-fast") &&
+		if strings.HasSuffix(strings.ToLower(model), "-fast") &&
 			apiKey != nil && apiKey.GroupID != nil && d.resolveMapping != nil {
-			mapping := d.resolveMapping(ctx, *apiKey.GroupID, model)
-			if mapping.OpenAIServiceTier != "" {
+			mapping := d.resolveMapping(ctx, *apiKey.GroupID, req.Model)
+			if mapping.OpenAIServiceTier != "" && (strings.EqualFold(model, req.Model) || model == mapping.FastTargetAlias) {
 				rate *= math.Max(1, configuredServiceTierMultiplier(mapping.OpenAIServiceTier, pricing))
 			}
 		}
