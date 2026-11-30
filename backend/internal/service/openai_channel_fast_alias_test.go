@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -213,6 +214,7 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	deps := inflightEstimateDeps{billing: svc.billingService, resolver: svc.resolver, resolveMapping: channels.ResolveChannelMapping}
 	key := &APIKey{ID: 8, User: &User{ID: 2}, GroupID: &groupID, Group: &Group{ID: groupID, RateMultiplier: 1, Platform: PlatformOpenAI}}
 	type charges struct{ settled, reserved float64 }
+	usage := OpenAIUsage{InputTokens: 1000, OutputTokens: 500}
 	charge := func(model, upstream, tier string) charges {
 		t.Helper()
 		m := channels.ResolveChannelMapping(ctx, groupID, model)
@@ -221,7 +223,7 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 		body, err := m.ApplyOpenAIServiceTier([]byte(`{"reasoning":{"effort":"high"}}`))
 		require.NoError(t, err)
 		require.Equal(t, "high", gjson.GetBytes(body, "reasoning.effort").String())
-		result := &OpenAIForwardResult{Model: upstream, UpstreamModel: upstream, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}}
+		result := &OpenAIForwardResult{Model: upstream, UpstreamModel: upstream, Usage: usage}
 		if sent := gjson.GetBytes(body, "service_tier").String(); sent != "" {
 			result.ServiceTier = &sent
 		}
@@ -231,7 +233,7 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 		require.Equal(t, model, logs.lastLog.RequestedModel)
 		require.Positive(t, logs.lastLog.ActualCost)
 		require.InDelta(t, logs.lastLog.ActualCost, userRepo.lastAmount, 1e-12)
-		estimate, ok := deps.estimate(ctx, key, InflightEstimateRequest{Model: model, BodyBytes: 4000, MaxTokens: 500})
+		estimate, ok := deps.estimate(ctx, key, InflightEstimateRequest{Model: model, BodyBytes: usage.InputTokens * inflightInputBytesPerTokenEstimate, MaxTokens: usage.OutputTokens})
 		require.True(t, ok)
 		return charges{logs.lastLog.ActualCost, estimate}
 	}
@@ -262,5 +264,32 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	routes[alias] = base
 	channels.InvalidateCache()
 	require.Equal(t, direct, charge(alias, base, tierValue))
+	routes[solAlias] = alias
+	channels.InvalidateCache()
+	require.Equal(t, direct, charge(solAlias, base, tierValue))
+	routes[solAlias] = sol
+	channels.InvalidateCache()
+	require.Equal(t, solDirect, charge(solAlias, sol, tierValue))
+
+	// Custom cards can cross: the more expensive request depends on its
+	// input/output mix. Each direction must use one whole bill.
+	channel.ModelPricing[0].InputPrice = pricingMultiplier(10e-6)
+	channel.ModelPricing[0].OutputPrice = pricingMultiplier(1e-6)
+	channel.ModelPricing[1].InputPrice = pricingMultiplier(1e-6)
+	channel.ModelPricing[1].OutputPrice = pricingMultiplier(30e-6)
+	for _, tokens := range []OpenAIUsage{{InputTokens: 1000, OutputTokens: 1}, {InputTokens: 1, OutputTokens: 1000}} {
+		usage = tokens
+		routes[alias], routes[solAlias] = base, sol
+		channels.InvalidateCache()
+		astraCost, solCost := charge(alias, base, tierValue), charge(solAlias, sol, tierValue)
+		require.Equal(t, tokens.InputTokens > tokens.OutputTokens, astraCost.settled > solCost.settled)
+		want := charges{math.Max(astraCost.settled, solCost.settled), math.Max(astraCost.reserved, solCost.reserved)}
+		routes[alias] = solAlias
+		channels.InvalidateCache()
+		require.Equal(t, want, charge(alias, sol, tierValue))
+		routes[alias], routes[solAlias] = base, alias
+		channels.InvalidateCache()
+		require.Equal(t, want, charge(solAlias, base, tierValue))
+	}
 
 }

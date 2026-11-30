@@ -477,7 +477,7 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	if deps.resolveMapping != nil {
 		m := deps.resolveMapping(ctx, *apiKey.GroupID, model)
 		if m.RequestedSpeedBase != "" {
-			return []string{model}, []string{m.FastTargetAlias}, m.MappedModel
+			return []string{model, m.FastTargetAlias}, []string{m.MappedModel}, m.MappedModel
 		}
 		if m.FastTargetAlias != "" {
 			return []string{m.FastTargetAlias}, []string{m.MappedModel}, m.MappedModel

@@ -150,11 +150,12 @@ func (r ChannelMappingResult) ToUsageFields(reqModel, upstreamModel string) Chan
 		channelMappedModel = r.channelPricingModel()
 	}
 	return ChannelUsageFields{
-		ChannelID:          r.ChannelID,
-		OriginalModel:      reqModel,
-		ChannelMappedModel: channelMappedModel,
-		BillingModelSource: r.BillingModelSource,
-		ModelMappingChain:  r.BuildModelMappingChain(reqModel, upstreamModel),
+		CompareSpeedAliasPrices: r.RequestedSpeedBase != "",
+		ChannelID:               r.ChannelID,
+		OriginalModel:           reqModel,
+		ChannelMappedModel:      channelMappedModel,
+		BillingModelSource:      r.BillingModelSource,
+		ModelMappingChain:       r.BuildModelMappingChain(reqModel, upstreamModel),
 	}
 }
 

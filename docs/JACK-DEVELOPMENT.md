@@ -103,8 +103,10 @@ To apply Fast automatically in one channel, map an incoming model such as
 `gpt-6.2-astra-fast`. Keep the target alias mapping to `gpt-6.2-astra` and
 its price card. Ordinary model names use the target alias price for both
 estimates and settlement. When a priced speed alias maps to another alias
-of the same tier and the channel bills the requested model, both use the
-requested alias card and its own base-model prices.
+of the same tier and the channel bills the requested model, both cards retain
+their own base-model prices. Reserve the larger estimate and charge the larger
+complete customer cost for the actual usage once. This rule works in either
+direction and applies to Fast and Ultra Fast independently.
 Remove the incoming mapping to restore ordinary routing. Only the configured
 speed alias is resolved a second time.
 
