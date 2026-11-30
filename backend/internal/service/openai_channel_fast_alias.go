@@ -111,6 +111,23 @@ func openAIAccountHasGPT62Ultra(a *Account, base string) bool {
 	return ok && gjson.GetBytes(metadata.CodexToolCapabilities["service_tiers"], `#(id=="ultrafast")`).Exists()
 }
 
+// A priced alias can itself be redirected. Keep its public slug in the
+// catalog and check availability for the model that will actually run.
+func openAIChannelCatalogSpeedTarget(lk *channelLookup, groupID int64, alias string) string {
+	base, tier := configuredOpenAIChannelSpeedPrice(lk, groupID, alias)
+	if base == "" {
+		return ""
+	}
+	target := lk.cache.mappingByGroupModel[channelModelKey{groupID: groupID, platform: PlatformOpenAI, model: alias}]
+	if target == base {
+		return base
+	}
+	if redirected, targetTier := openAIChannelSpeedAliasTarget(lk, groupID, target); targetTier == tier {
+		return redirected
+	}
+	return ""
+}
+
 // AppendOpenAIChannelFastModelIDs augments the standard /models list using
 // the current channel and the already available base models for this group.
 func (s *GatewayService) AppendOpenAIChannelFastModelIDs(ctx context.Context, groupID *int64, modelIDs []string) []string {
@@ -128,8 +145,9 @@ func (s *GatewayService) AppendOpenAIChannelFastModelIDs(ctx context.Context, gr
 	for _, base := range modelIDs {
 		for _, speed := range openAIChannelSpeeds {
 			alias := base + speed.suffix
-			if target, _ := openAIChannelSpeedAliasTarget(lk, *groupID, alias); target != "" && target == base && !slices.Contains(modelIDs, alias) && !slices.Contains(aliases, alias) {
-				mapping := ChannelMappingResult{MappedModel: base, OpenAIServiceTier: speed.tier}
+			target := openAIChannelCatalogSpeedTarget(lk, *groupID, alias)
+			if target != "" && slices.Contains(modelIDs, target) && !slices.Contains(modelIDs, alias) && !slices.Contains(aliases, alias) {
+				mapping := ChannelMappingResult{MappedModel: target, OpenAIServiceTier: speed.tier}
 				if mapping.needsUltraEntitlement() && !loadedAccounts && s.accountRepo != nil {
 					accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
 					if err != nil {
@@ -192,8 +210,11 @@ func (s *OpenAIGatewayService) addOpenAIChannelFastAliases(ctx context.Context, 
 	// levels, tools and context window. An unavailable base has no alias here.
 	entries := gjson.GetBytes(body, "models").Array()
 	seen := make(map[string]bool, len(entries))
+	visible := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		seen[entry.Get("slug").String()] = true
+		slug := entry.Get("slug").String()
+		seen[slug] = true
+		visible[slug] = entry.Get("visibility").String() == "list"
 	}
 	models := make([]json.RawMessage, 0, len(entries))
 	for _, entry := range entries {
@@ -204,9 +225,9 @@ func (s *OpenAIGatewayService) addOpenAIChannelFastAliases(ctx context.Context, 
 		}
 		for _, speed := range openAIChannelSpeeds {
 			alias := base + speed.suffix
-			target, _ := openAIChannelSpeedAliasTarget(lk, group.ID, alias)
-			mapping := ChannelMappingResult{MappedModel: base, OpenAIServiceTier: speed.tier}
-			if target != base || !mapping.groupHasSpeedAccount(accounts) || seen[alias] || !group.ModelAllowlist.Allows(alias) {
+			target := openAIChannelCatalogSpeedTarget(lk, group.ID, alias)
+			mapping := ChannelMappingResult{MappedModel: target, OpenAIServiceTier: speed.tier}
+			if target == "" || !visible[target] || !mapping.groupHasSpeedAccount(accounts) || seen[alias] || !group.ModelAllowlist.Allows(alias) {
 				continue
 			}
 			var descriptor map[string]json.RawMessage

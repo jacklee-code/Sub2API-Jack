@@ -261,6 +261,16 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	routes[alias] = solAlias
 	channels.InvalidateCache()
 	require.Equal(t, direct, charge(alias, sol, tierValue))
+	accounts := []Account{{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "promax"}}}
+	list := &GatewayService{channelService: channels, accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{groupID: accounts}}}
+	require.Contains(t, list.AppendOpenAIChannelFastModelIDs(ctx, &groupID, []string{base, sol}), alias)
+	require.NotContains(t, list.AppendOpenAIChannelFastModelIDs(ctx, &groupID, []string{base}), alias)
+	manifest, err := BuildCodexModelsManifest([]string{base, sol})
+	require.NoError(t, err)
+	body, _, err := svc.addOpenAIChannelFastAliases(ctx, key.Group, manifest, accounts)
+	require.NoError(t, err)
+	require.True(t, gjson.GetBytes(body, "models.#(slug==\""+alias+"\")").Exists())
+
 	routes[alias] = base
 	channels.InvalidateCache()
 	require.Equal(t, direct, charge(alias, base, tierValue))
