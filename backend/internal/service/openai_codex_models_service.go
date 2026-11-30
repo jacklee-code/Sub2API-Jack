@@ -151,7 +151,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
-	body, _, err = s.addOpenAIChannelFastAliases(ctx, group, body)
+	body, _, err = s.addOpenAIChannelFastAliases(ctx, group, body, visible)
 	if err != nil {
 		return nil, false, fmt.Errorf("add OpenAI Fast aliases: %w", err)
 	}
@@ -200,7 +200,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 	if !group.CodexModelsManifestConfig.Enabled {
 		configuredModels = openAIConfiguredCodexModelIDsForGroup(visible, group)
 	}
-	body, addedAlias, err := s.addOpenAIChannelFastAliases(ctx, group, manifest.Body)
+	body, addedAlias, err := s.addOpenAIChannelFastAliases(ctx, group, manifest.Body, visible)
 	if err != nil {
 		return fmt.Errorf("add OpenAI Fast aliases: %w", err)
 	}

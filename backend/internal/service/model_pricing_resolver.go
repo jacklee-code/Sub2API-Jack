@@ -89,9 +89,11 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 	if input.GroupID != nil && r.channelService != nil {
 		chPricing = r.lookupChannelPricingNormalized(ctx, *input.GroupID, input.Model)
 		if chPricing != nil {
-			if strings.HasSuffix(strings.ToLower(input.Model), "-fast") {
+			if hasOpenAIChannelSpeedSuffix(input.Model) {
 				mapping := r.channelService.ResolveChannelMapping(ctx, *input.GroupID, input.Model)
-				if mapping.OpenAIServiceTier != "" {
+				if mapping.RequestedSpeedBase != "" {
+					pricingModel = mapping.RequestedSpeedBase
+				} else if mapping.OpenAIServiceTier != "" {
 					pricingModel = mapping.MappedModel
 				}
 			}

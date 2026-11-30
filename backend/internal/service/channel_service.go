@@ -111,6 +111,7 @@ type ChannelMappingResult struct {
 	ChannelID          int64  // 渠道 ID（0 = 无渠道关联）
 	Mapped             bool   // 是否发生了映射
 	BillingModelSource string // 计费模型来源（"requested" / "upstream" / "channel_mapped" / "response_model"）
+	RequestedSpeedBase string // Canonical base for the requested speed alias price card.
 	FastTargetAlias    string // Configured target alias used for channel pricing before forwarding its base.
 	OpenAIServiceTier  string // Explicit OpenAI speed alias, scoped to this channel.
 }
@@ -149,11 +150,12 @@ func (r ChannelMappingResult) ToUsageFields(reqModel, upstreamModel string) Chan
 		channelMappedModel = r.channelPricingModel()
 	}
 	return ChannelUsageFields{
-		ChannelID:          r.ChannelID,
-		OriginalModel:      reqModel,
-		ChannelMappedModel: channelMappedModel,
-		BillingModelSource: r.BillingModelSource,
-		ModelMappingChain:  r.BuildModelMappingChain(reqModel, upstreamModel),
+		CompareSpeedAliasPrices: r.RequestedSpeedBase != "",
+		ChannelID:               r.ChannelID,
+		OriginalModel:           reqModel,
+		ChannelMappedModel:      channelMappedModel,
+		BillingModelSource:      r.BillingModelSource,
+		ModelMappingChain:       r.BuildModelMappingChain(reqModel, upstreamModel),
 	}
 }
 
@@ -653,15 +655,21 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower); mapped != "" {
 		result.MappedModel = mapped
 		result.Mapped = true
-		if openAIChannelFastAliasTarget(lk, groupID, modelLower) != "" {
-			result.OpenAIServiceTier = OpenAIFastTierPriority
+		if _, tier := openAIChannelSpeedAliasTarget(lk, groupID, modelLower); tier != "" {
+			result.OpenAIServiceTier = tier
 			result.BillingModelSource = BillingModelSourceRequested
-		} else if base := openAIChannelFastAliasTarget(lk, groupID, mapped); base != "" {
+		} else if base, tier := openAIChannelSpeedAliasTarget(lk, groupID, mapped); base != "" {
 			// Resolve only a configured speed alias, never arbitrary mapping chains.
 			result.FastTargetAlias = mapped
 			result.MappedModel = base
-			result.OpenAIServiceTier = OpenAIFastTierPriority
+			result.OpenAIServiceTier = tier
 			result.BillingModelSource = BillingModelSourceChannelMapped
+			if lk.channel.BillingModelSource == BillingModelSourceRequested {
+				if sourceBase, sourceTier := configuredOpenAIChannelSpeedPrice(lk, groupID, modelLower); sourceTier == tier {
+					result.RequestedSpeedBase = sourceBase
+					result.BillingModelSource = BillingModelSourceRequested
+				}
+			}
 		}
 	}
 

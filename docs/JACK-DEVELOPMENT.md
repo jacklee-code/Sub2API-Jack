@@ -101,9 +101,25 @@ group. The existing Fast/Flex policy still applies.
 To apply Fast automatically in one channel, map an incoming model such as
 `gpt-6.1-terra` or `gpt-6.2-astra` to its configured target alias
 `gpt-6.2-astra-fast`. Keep the target alias mapping to `gpt-6.2-astra` and
-its price card. Both estimates and usage charges use the target alias's pricing.
+its price card. Ordinary model names use the target alias price for both
+estimates and settlement. When a priced speed alias maps to another alias
+of the same tier and the channel bills the requested model, both cards retain
+their own base-model prices. Reserve the larger estimate and charge the larger
+complete customer cost for the actual usage once. This rule works in either
+direction and applies to Fast and Ultra Fast independently.
 Remove the incoming mapping to restore ordinary routing. Only the configured
-Fast alias is resolved a second time.
+speed alias is resolved a second time.
+
+Ultra Fast follows the same channel workflow. Configure an exact
+`<base>-ultrafast` to `<base>` mapping and a positive **Ultra Fast Multiplier**
+on the exact alias token card to publish it. Supported bases are GPT-6 Astra,
+GPT-6.1 Sol, GPT-6.2 Sol and GPT-6.2 Astra. The upstream account must support
+the requested tier. GPT-6.2 aliases require an eligible account in the group
+for listing and admission, and the selected account must also qualify on every
+request or WebSocket model switch. Sol is included with Pro 200, Astra with
+Pro 500; explicit upstream account grants are also recognized. The gateway sends `service_tier=ultrafast` and applies the
+Ultra Fast rate on that card. Without this configuration the gateway adds no
+Ultra Fast alias to its catalogs. Existing Fast/Flex and reasoning policies apply.
 
 ## Gateway concurrency wakeups
 

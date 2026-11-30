@@ -161,6 +161,19 @@ func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping servi
 	return billingModel
 }
 
+const channelUltraUnavailable = "Ultra Fast is unavailable for this model in this group"
+
+func skipUnavailableSpeedAccount(mapping service.ChannelMappingResult, selection *service.AccountSelectionResult, excluded map[int64]struct{}) bool {
+	if mapping.AllowsSpeedAccount(selection.Account) {
+		return false
+	}
+	excluded[selection.Account.ID] = struct{}{}
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+	return true
+}
+
 // openAIChannelForwardModel returns the model used for upstream capability
 // routing. The client-requested model remains separate for logs, billing, and
 // responses.
@@ -585,7 +598,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMapping, restricted := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	if restricted {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", channelUltraUnavailable)
+		return
+	}
+
 	forwardBody := openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 	forwardBody, err = channelMapping.ApplyOpenAIServiceTier(forwardBody)
 	if err != nil {
@@ -771,6 +789,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Int64("latency_ms", scheduleDecision.LatencyMs),
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
+		if skipUnavailableSpeedAccount(channelMapping, selection, failedAccountIDs) {
+			continue
+		}
 		account := selection.Account
 		maxAccountSwitches = max(maxAccountSwitches, switchCount+selection.JackReserveRemaining-1)
 		if previousResponseID != "" && requestPlatform == service.PlatformOpenAI && !account.IsOpenAIApiKey() {
@@ -1271,7 +1292,12 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMappingMsg, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMappingMsg, restricted := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	if restricted {
+		h.anthropicErrorResponse(c, http.StatusForbidden, "permission_error", channelUltraUnavailable)
+		return
+	}
+
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 	// Schedule by the channel-mapped model, as the Responses and Chat Completions
 	// paths do: the forwarded body carries that model, so account model filters
@@ -1397,6 +1423,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			h.anthropicStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 			return
 		}
+		if skipUnavailableSpeedAccount(channelMappingMsg, selection, failedAccountIDs) {
+			continue
+		}
 		account := selection.Account
 		maxAccountSwitches = max(maxAccountSwitches, switchCount+selection.JackReserveRemaining-1)
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
@@ -1431,7 +1460,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardAsAnthropic(c.Request.Context(), c, account, forwardBody, promptCacheKey, defaultMappedModel)
+			return h.gatewayService.ForwardAsAnthropic(channelMappingMsg.WithOpenAIServiceTier(c.Request.Context()), c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
@@ -2719,7 +2748,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMappingWS, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, wsRouteModel)
+	channelMappingWS, restricted := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, wsRouteModel)
+	if restricted {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, channelUltraUnavailable)
+		return
+	}
+
 	wsForwardModel := openAIChannelForwardModel(channelMappingWS, wsRouteModel)
 
 	var currentUserRelease func()
@@ -2939,6 +2973,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 
+		if skipUnavailableSpeedAccount(channelMappingWS, selection, failedAccountIDs) {
+			continue
+		}
 		account := selection.Account
 		wsReserveRemaining = selection.JackReserveRemaining
 		maxAccountSwitches = max(maxAccountSwitches, switchCount+selection.JackReserveRemaining-1)
@@ -3144,7 +3181,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					routeModel = wsRouteModel
 				}
-				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, routeModel)
+				mapping, restricted := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, routeModel)
+				if restricted || !mapping.AllowsSpeedAccount(account) {
+					return "", service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, channelUltraUnavailable, nil)
+				}
 				mappedModelUnchanged := false
 				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < turn {
 					mappedModelUnchanged = strings.TrimSpace(previous.mapping.MappedModel) == strings.TrimSpace(mapping.MappedModel)
