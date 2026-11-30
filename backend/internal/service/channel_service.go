@@ -107,13 +107,14 @@ type channelCache struct {
 
 // ChannelMappingResult 渠道映射查找结果
 type ChannelMappingResult struct {
-	MappedModel        string // 映射后的模型名（无映射时等于原始模型名）
-	ChannelID          int64  // 渠道 ID（0 = 无渠道关联）
-	Mapped             bool   // 是否发生了映射
-	BillingModelSource string // 计费模型来源（"requested" / "upstream" / "channel_mapped" / "response_model"）
-	RequestedSpeedBase string // Canonical base for the requested speed alias price card.
-	FastTargetAlias    string // Configured target alias used for channel pricing before forwarding its base.
-	OpenAIServiceTier  string // Explicit OpenAI speed alias, scoped to this channel.
+	MappedModel             string // 映射后的模型名（无映射时等于原始模型名）
+	ChannelID               int64  // 渠道 ID（0 = 无渠道关联）
+	Mapped                  bool   // 是否发生了映射
+	BillingModelSource      string // 计费模型来源（"requested" / "upstream" / "channel_mapped" / "response_model"）
+	CompareSpeedAliasPrices bool   // Only the explicit speed-mapping policy compares complete bills.
+	RequestedSpeedBase      string // Canonical base for the requested speed alias price card.
+	FastTargetAlias         string // Configured target alias used for channel pricing before forwarding its base.
+	OpenAIServiceTier       string // Explicit OpenAI speed alias, scoped to this channel.
 }
 
 func (r ChannelMappingResult) channelPricingModel() string {
@@ -150,7 +151,7 @@ func (r ChannelMappingResult) ToUsageFields(reqModel, upstreamModel string) Chan
 		channelMappedModel = r.channelPricingModel()
 	}
 	return ChannelUsageFields{
-		CompareSpeedAliasPrices: r.RequestedSpeedBase != "",
+		CompareSpeedAliasPrices: r.CompareSpeedAliasPrices,
 		ChannelID:               r.ChannelID,
 		OriginalModel:           reqModel,
 		ChannelMappedModel:      channelMappedModel,
@@ -651,6 +652,10 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 		BillingModelSource: lk.channel.BillingModelSource,
 	}
 
+	speedMapping := lk.channel.BillingModelSource == BillingModelSourceSpeedMapping
+	if speedMapping {
+		result.BillingModelSource = BillingModelSourceRequested
+	}
 	modelLower := strings.ToLower(model)
 	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower); mapped != "" {
 		result.MappedModel = mapped
@@ -663,10 +668,14 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 			result.FastTargetAlias = mapped
 			result.MappedModel = base
 			result.OpenAIServiceTier = tier
-			result.BillingModelSource = BillingModelSourceChannelMapped
-			if lk.channel.BillingModelSource == BillingModelSourceRequested {
-				if sourceBase, sourceTier := configuredOpenAIChannelSpeedPrice(lk, groupID, modelLower); sourceTier == tier {
-					result.RequestedSpeedBase = sourceBase
+			if lk.channel.BillingModelSource != BillingModelSourceRequested {
+				result.BillingModelSource = BillingModelSourceChannelMapped
+			}
+			if speedMapping || lk.channel.BillingModelSource == BillingModelSourceRequested {
+				sourceBase, sourceTier := configuredOpenAIChannelSpeedPrice(lk, groupID, modelLower)
+				result.RequestedSpeedBase = sourceBase
+				if speedMapping && sourceTier == tier {
+					result.CompareSpeedAliasPrices = true
 					result.BillingModelSource = BillingModelSourceRequested
 				}
 			}

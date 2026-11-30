@@ -38,6 +38,7 @@ func (m BillingMode) IsValidUsageFilter() bool {
 
 const (
 	BillingModelSourceRequested     = "requested"
+	BillingModelSourceSpeedMapping  = "speed_mapping"
 	BillingModelSourceUpstream      = "upstream"
 	BillingModelSourceChannelMapped = "channel_mapped"
 	// BillingModelSourceResponse bills by a trusted model declaration observed

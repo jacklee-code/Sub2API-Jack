@@ -199,6 +199,8 @@ export default {
         billingModelSourceRequested: '以请求模型计费',
         billingModelSourceUpstream: '以最终模型计费',
         billingModelSourceResponse: '按上游响应模型计费',
+        billingModelSourceSpeedMapping: '加速映射计费（同级取较高费用）',
+        billingModelSourceSpeedMappingHint: '一般映射按请求模型计费。映射到已定价的 Fast 或 Ultra Fast 时，按目标模型计费。两边都有同一加速级别的定价卡时，按实际用量分别计算，只收较高的一笔。',
         billingModelSourceHint: '控制使用哪个模型名称进行定价查找',
         selectedCount: '已选 {count} 个',
         searchGroups: '搜索分组...',

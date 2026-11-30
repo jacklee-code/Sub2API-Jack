@@ -468,30 +468,20 @@ func logInflightUnpriced(model string, groupID *int64) {
 //   - channel_mapped（默认）→ 映射后模型（同时估算请求模型，取较高者）；
 //   - requested → 请求模型；
 //   - upstream / response_model 在准入时未知 → 取请求模型与映射模型两者较高估算。
-func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDeps, apiKey *APIKey, model string) (primary, fallbacks []string, upstreamInput string) {
-	upstreamInput = model
-	primary = []string{model}
-	if apiKey == nil || apiKey.GroupID == nil {
-		return primary, nil, upstreamInput
+func inflightBillingModelCandidates(m ChannelMappingResult, model string) (primary, fallbacks []string) {
+	if m.CompareSpeedAliasPrices {
+		return []string{model, m.FastTargetAlias}, []string{m.MappedModel}
 	}
-	if deps.resolveMapping != nil {
-		m := deps.resolveMapping(ctx, *apiKey.GroupID, model)
-		if m.RequestedSpeedBase != "" {
-			return []string{model, m.FastTargetAlias}, []string{m.MappedModel}, m.MappedModel
-		}
-		if m.FastTargetAlias != "" {
-			return []string{m.FastTargetAlias}, []string{m.MappedModel}, m.MappedModel
-		}
-		if mapped := m.MappedModel; mapped != "" && mapped != model {
-			upstreamInput = mapped
-			if m.BillingModelSource == BillingModelSourceRequested {
-				fallbacks = append(fallbacks, mapped)
-			} else {
-				primary = []string{mapped, model}
-			}
-		}
+	if m.FastTargetAlias != "" && m.BillingModelSource != BillingModelSourceRequested {
+		return []string{m.FastTargetAlias}, []string{m.MappedModel}
 	}
-	return primary, fallbacks, upstreamInput
+	if m.MappedModel != "" && m.MappedModel != model {
+		if m.BillingModelSource == BillingModelSourceRequested {
+			return []string{model}, []string{m.MappedModel}
+		}
+		return []string{m.MappedModel, model}, nil
+	}
+	return []string{model}, nil
 }
 
 func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, image float64) {
@@ -545,7 +535,7 @@ func maxPerRequestPrice(resolved *ResolvedPricing) float64 {
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
-func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, req InflightEstimateRequest, textRate, imageRate float64) float64 {
+func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, mapping ChannelMappingResult, req InflightEstimateRequest, textRate, imageRate float64) float64 {
 	cfg := inflightReservationCfg(d.cfg)
 	units := req.Units
 	if units <= 0 {
@@ -574,12 +564,18 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			return 0
 		}
 		rate := textRate
-		if hasOpenAIChannelSpeedSuffix(model) &&
-			apiKey != nil && apiKey.GroupID != nil && d.resolveMapping != nil {
-			mapping := d.resolveMapping(ctx, *apiKey.GroupID, req.Model)
-			if mapping.OpenAIServiceTier != "" && (strings.EqualFold(model, req.Model) || model == mapping.FastTargetAlias) {
-				rate *= math.Max(1, configuredServiceTierMultiplier(mapping.OpenAIServiceTier, pricing))
+		if mapping.OpenAIServiceTier != "" && (strings.EqualFold(model, req.Model) || model == mapping.FastTargetAlias) {
+			if usePriorityServiceTierPricing(mapping.OpenAIServiceTier, pricing) {
+				input, output := pricing.InputPricePerToken, pricing.OutputPricePerToken
+				if pricing.InputPricePerTokenPriority > 0 {
+					input = pricing.InputPricePerTokenPriority
+				}
+				if pricing.OutputPricePerTokenPriority > 0 {
+					output = pricing.OutputPricePerTokenPriority
+				}
+				return (float64(inputTokens)*input + float64(outputTokens)*output) * rate
 			}
+			rate *= math.Max(1, configuredServiceTierMultiplier(mapping.OpenAIServiceTier, pricing))
 		}
 		return (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*pricing.OutputPricePerToken) * rate
 	}
@@ -662,11 +658,15 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
-	primary, fallbacks, upstreamInput := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
+	mapping := ChannelMappingResult{MappedModel: req.Model}
+	if apiKey.GroupID != nil && d.resolveMapping != nil {
+		mapping = d.resolveMapping(ctx, *apiKey.GroupID, req.Model)
+	}
+	primary, fallbacks := inflightBillingModelCandidates(mapping, req.Model)
 	bestOf := func(models []string) float64 {
 		best := 0.0
 		for _, m := range models {
-			if c := d.estimateOne(ctx, apiKey, m, req, textRate, imageRate); c > best {
+			if c := d.estimateOne(ctx, apiKey, m, mapping, req, textRate, imageRate); c > best {
 				best = c
 			}
 		}
@@ -683,7 +683,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		}
 		// 账号级映射候选（读调度器快照）仅在仍无法定价或 composite 时才查，已定价模型不触发。
 		if (best <= 0 || composite) && d.accountMappedModels != nil {
-			if c := bestOf(d.accountMappedModels(ctx, apiKey, upstreamInput)); c > best {
+			if c := bestOf(d.accountMappedModels(ctx, apiKey, firstNonEmptyString(mapping.MappedModel, req.Model))); c > best {
 				best = c
 			}
 		}
