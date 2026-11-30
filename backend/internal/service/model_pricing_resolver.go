@@ -91,7 +91,9 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 		if chPricing != nil {
 			if hasOpenAIChannelSpeedSuffix(input.Model) {
 				mapping := r.channelService.ResolveChannelMapping(ctx, *input.GroupID, input.Model)
-				if mapping.OpenAIServiceTier != "" {
+				if mapping.RequestedSpeedBase != "" {
+					pricingModel = mapping.RequestedSpeedBase
+				} else if mapping.OpenAIServiceTier != "" {
 					pricingModel = mapping.MappedModel
 				}
 			}

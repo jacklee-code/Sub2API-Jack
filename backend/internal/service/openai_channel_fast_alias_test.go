@@ -193,13 +193,16 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	const base = "gpt-6.2-astra"
 	alias := base + suffix
 	const terra = "gpt-6.1-terra"
+	const sol = "gpt-6.2-sol"
+	solAlias := sol + suffix
 	ctx := context.Background()
 	groupID := int64(1)
-	routes := map[string]string{alias: base}
+	routes := map[string]string{alias: base, solAlias: sol}
 	channel := Channel{
 		ID: 11, Status: StatusActive, GroupIDs: []int64{groupID}, BillingModelSource: BillingModelSourceRequested,
 		ModelMapping: map[string]map[string]string{PlatformOpenAI: routes},
-		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, FastMultiplier: pricingMultiplier(3), UltrafastMultiplier: pricingMultiplier(4.5)}},
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{alias}, FastMultiplier: pricingMultiplier(3), UltrafastMultiplier: pricingMultiplier(4.5)},
+			{Platform: PlatformOpenAI, Models: []string{solAlias}, FastMultiplier: pricingMultiplier(2.5), UltrafastMultiplier: pricingMultiplier(3.5)}},
 	}
 	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
 	logs := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -251,4 +254,13 @@ func testChannelSpeedSettlement(t *testing.T, suffix, tierValue string, rate flo
 	require.Equal(t, terraNormal, charge(terra, terra, ""))
 	require.Equal(t, astraNormal, charge(base, base, ""))
 	require.Equal(t, direct, charge(alias, base, tierValue))
+	solDirect := charge(solAlias, sol, tierValue)
+	require.Greater(t, direct.settled, solDirect.settled)
+	routes[alias] = solAlias
+	channels.InvalidateCache()
+	require.Equal(t, direct, charge(alias, sol, tierValue))
+	routes[alias] = base
+	channels.InvalidateCache()
+	require.Equal(t, direct, charge(alias, base, tierValue))
+
 }

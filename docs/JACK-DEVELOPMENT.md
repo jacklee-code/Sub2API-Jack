@@ -101,7 +101,10 @@ group. The existing Fast/Flex policy still applies.
 To apply Fast automatically in one channel, map an incoming model such as
 `gpt-6.1-terra` or `gpt-6.2-astra` to its configured target alias
 `gpt-6.2-astra-fast`. Keep the target alias mapping to `gpt-6.2-astra` and
-its price card. Both estimates and usage charges use the target alias's pricing.
+its price card. Ordinary model names use the target alias price for both
+estimates and settlement. When a priced speed alias maps to another alias
+of the same tier and the channel bills the requested model, both use the
+requested alias card and its own base-model prices.
 Remove the incoming mapping to restore ordinary routing. Only the configured
 speed alias is resolved a second time.
 

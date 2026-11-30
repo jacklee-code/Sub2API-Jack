@@ -111,6 +111,7 @@ type ChannelMappingResult struct {
 	ChannelID          int64  // 渠道 ID（0 = 无渠道关联）
 	Mapped             bool   // 是否发生了映射
 	BillingModelSource string // 计费模型来源（"requested" / "upstream" / "channel_mapped" / "response_model"）
+	RequestedSpeedBase string // Canonical base for the requested speed alias price card.
 	FastTargetAlias    string // Configured target alias used for channel pricing before forwarding its base.
 	OpenAIServiceTier  string // Explicit OpenAI speed alias, scoped to this channel.
 }
@@ -662,6 +663,12 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 			result.MappedModel = base
 			result.OpenAIServiceTier = tier
 			result.BillingModelSource = BillingModelSourceChannelMapped
+			if lk.channel.BillingModelSource == BillingModelSourceRequested {
+				if sourceBase, sourceTier := configuredOpenAIChannelSpeedPrice(lk, groupID, modelLower); sourceTier == tier {
+					result.RequestedSpeedBase = sourceBase
+					result.BillingModelSource = BillingModelSourceRequested
+				}
+			}
 		}
 	}
 

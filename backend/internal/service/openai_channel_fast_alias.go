@@ -39,6 +39,14 @@ func hasOpenAIChannelSpeedSuffix(model string) bool {
 
 // A speed alias requires an exact channel mapping and a price card for its tier.
 func openAIChannelSpeedAliasTarget(lk *channelLookup, groupID int64, model string) (base, tier string) {
+	base, tier = configuredOpenAIChannelSpeedPrice(lk, groupID, model)
+	if base == "" || lk.cache.mappingByGroupModel[channelModelKey{groupID: groupID, platform: PlatformOpenAI, model: model}] != base {
+		return "", ""
+	}
+	return base, tier
+}
+
+func configuredOpenAIChannelSpeedPrice(lk *channelLookup, groupID int64, model string) (base, tier string) {
 	base, speed := splitOpenAIChannelSpeed(model)
 	if base == "" || lk.platform != PlatformOpenAI {
 		return "", ""
@@ -49,9 +57,6 @@ func openAIChannelSpeedAliasTarget(lk *channelLookup, groupID int64, model strin
 		return "", ""
 	}
 	key := channelModelKey{groupID: groupID, platform: PlatformOpenAI, model: model}
-	if lk.cache.mappingByGroupModel[key] != base {
-		return "", ""
-	}
 	pricing := lk.cache.pricingByGroupModel[key]
 	if pricing == nil || (pricing.BillingMode != "" && pricing.BillingMode != BillingModeToken) {
 		return "", ""
