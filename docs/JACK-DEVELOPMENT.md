@@ -182,17 +182,36 @@ The setting defaults to off; migration does not adopt or reset any fleet.
 
 Normal gateway response snapshots (including the existing WebSocket/header
 paths), genuine admin usage reads and successful manual reset-credit operations
-feed the Jack observer. There is no periodic upstream polling. In upstream-follow
-mode, a confirmed seven-day rollover, or an early drop from at least 5% used to at most 1%, clears
-current members' daily/weekly/monthly subscription counters. Detection queues and
-wakes an immediate usage-only confirmation query, without a fixed waiting period.
-An early drop is confirmed when the query differs from the first low sample by
-at most two percentage points and still lies below the pre-reset usage. Both early
-and scheduled resets require the same identity/plan; scheduled resets also require
-an upstream reset deadline within one minute of the candidate. Request headers
-alone cannot confirm a reset,
-and busy request traffic cannot overtake an in-flight confirmation's timestamp.
-The durable one-shot job also survives restart. The same upstream deadline may
+feed the Jack observer. There is no periodic upstream polling. Direct OAuth use
+outside the gateway becomes visible on the next real sample. In upstream-follow
+mode, a confirmed reset clears current members' daily, weekly and monthly counters.
+
+The detector compares absolute seven-day deadlines, including deadlines derived
+from response headers and their observation times. A deadline advancing by more
+than one minute bypasses the ordinary one-minute request throttle. Detection
+queues an immediate usage-only query for the same account and plan. Headers alone
+cannot confirm a reset or move an established deadline back to an older cycle.
+
+- A deadline that advances by more than one minute at or after the old boundary
+  signals a natural rollover, regardless of usage. The final minute before the
+  boundary also counts as natural to allow for clock and rounding differences.
+  The query must match the new deadline within one minute.
+- Earlier in the week, the detector looks for a deadline advancing by more than
+  one minute and a drop from at least 5% used. Both observations
+  must show a later deadline within a week of observation (one minute of tolerance)
+  and lower usage than before the reset. The deadlines must agree within one
+  minute. For example, if 80% was used before the reset, the first sample can
+  already show 31% used (69% remaining). Further consumption during confirmation
+  is allowed while usage remains below the previous 80%.
+- The existing recovery signal also covers resets with an unchanged deadline.
+  Usage must drop from at least 5% to at most 1%. The query must be within two
+  percentage points of that low sample and below the previous usage.
+
+Pending or rejected candidates keep the previous member deadline. If an
+unconfirmed window rolls over after a failed check, the detector checks the
+current window and skips the missed reset. Busy request traffic cannot overtake
+an in-flight confirmation's timestamp. The durable one-shot job also survives
+restart. The same upstream deadline may
 contain multiple early resets. Missing windows, stale/out-of-order observations,
 identity/plan changes and computed display values never grant quota.
 
@@ -253,8 +272,8 @@ includes an official extra reset granted to the reference account; it does not
 require a worldwide event or matching resets on other accounts. A failed
 or zero-window credit redemption cannot change mode. Local manual fleet quota resets
 keep the cadence; explicitly disabling synchronization or selecting a new source
-reconfigures the policy as before. The early-reset signal is the existing quota
-drop plus a separate authenticated query, evaluated per reference account.
+reconfigures the policy as before. Both early-reset signals above require
+a separate authenticated query for the reference account.
 Usage observations confirm the extra reset, not its cause: automatic credit
 redemption or redemption in another client can present the same signal. The
 known independent redemption is excluded by the observation guard below.

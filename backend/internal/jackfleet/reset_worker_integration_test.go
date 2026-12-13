@@ -65,13 +65,14 @@ func TestFleetResetWorkerImmediatelyConfirmsExternalDrop(t *testing.T) {
 	started, release := make(chan struct{}, 1), make(chan struct{})
 	var unblock sync.Once
 	var queries, flushes atomic.Int32
+	moved := resetAt.Add(3 * 24 * time.Hour)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/backend-api/wham/usage" {
 			t.Errorf("unexpected upstream request: %s", r.URL.Path)
 			http.NotFound(w, r)
 			return
 		}
-		queries.Add(1)
+		call := queries.Add(1)
 		select {
 		case started <- struct{}{}:
 		default:
@@ -82,7 +83,11 @@ func TestFleetResetWorkerImmediatelyConfirmsExternalDrop(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"account_id":"test-only-account","plan_type":"pro","rate_limit":{"secondary_window":{"used_percent":2,"limit_window_seconds":604800,"reset_at":%d}}}`, resetAt.Unix())
+		used, deadline := 2, resetAt
+		if call == 3 {
+			used, deadline = 34, moved
+		}
+		_, _ = fmt.Fprintf(w, `{"account_id":"test-only-account","plan_type":"pro","rate_limit":{"secondary_window":{"used_percent":%d,"limit_window_seconds":604800,"reset_at":%d}}}`, used, deadline.Unix())
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { unblock.Do(func() { close(release) }) })
@@ -105,10 +110,11 @@ func TestFleetResetWorkerImmediatelyConfirmsExternalDrop(t *testing.T) {
 		unblock.Do(func() { close(release) })
 		worker.Stop()
 	})
-	notify := func(used float64) {
-		minutes, seconds := 10080, int(time.Until(resetAt).Seconds())
+	notifyAt := func(used float64, deadline time.Time) {
+		minutes, seconds := 10080, int(time.Until(deadline).Seconds())
 		service.NotifyFleetResetSnapshot(account, &service.OpenAICodexUsageSnapshot{SecondaryUsedPercent: &used, SecondaryWindowMinutes: &minutes, SecondaryResetAfterSeconds: &seconds, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)})
 	}
+	notify := func(used float64) { notifyAt(used, resetAt) }
 	notify(0)
 	select {
 	case <-started:
@@ -152,4 +158,19 @@ func TestFleetResetWorkerImmediatelyConfirmsExternalDrop(t *testing.T) {
 	require.Equal(t, 7., daily)
 	require.Equal(t, 7., weekly)
 	require.Equal(t, 7., monthly)
+
+	// Direct OAuth traffic has already spent 31% when the first gateway
+	// response arrives. Neither the sample throttle nor the query cooldown
+	// may hide the new cycle, even in the same minute as the previous reset.
+	notify(80)
+	notifyAt(31, moved)
+	require.Eventually(t, func() bool {
+		events, e := store.ResetEvents(ctx, created.FleetID, 0, 10)
+		return e == nil && len(events) == 3 && events[0].Source == "early"
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(3), queries.Load())
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT daily_usage_usd,weekly_usage_usd,monthly_usage_usd FROM user_subscriptions WHERE id=$1`, sub).Scan(&daily, &weekly, &monthly))
+	require.Zero(t, daily)
+	require.Zero(t, weekly)
+	require.Zero(t, monthly)
 }

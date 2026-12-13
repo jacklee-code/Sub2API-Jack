@@ -270,11 +270,7 @@ func (s *FleetResetSyncService) observe(in fleetObservationInput) {
 	}
 	s.mu.Lock()
 	last, known := s.sampled[in.account]
-	// Keep abrupt falls/window transitions despite the regular-sample throttle.
-	earlyReset := last.Used >= 5 && o.Used <= 1
-	newHighBaseline := last.Used < 5 && o.Used >= 5
-	newWindow := !o.At.Before(last.ResetAt) && o.ResetAt.After(last.ResetAt.Add(time.Minute))
-	suppress := in.quota == nil && known && o.Identity == last.Identity && o.Plan == last.Plan && o.At.Sub(last.At) < time.Minute && !earlyReset && !newHighBaseline && !newWindow
+	suppress := in.quota == nil && known && !jackfleet.ShouldSampleRequest(last, *o)
 	if !suppress {
 		s.sampled[in.account] = *o
 	}
