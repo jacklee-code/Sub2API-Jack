@@ -252,6 +252,55 @@ func TestFleetResetSyncTransactions(t *testing.T) {
 	events, err = store.ResetEvents(ctx, id, 0, 20)
 	require.NoError(t, err)
 	require.Len(t, events, 2)
+	// A partial recovery must survive a failed query and repeated headers
+	// without moving the member deadline until an authenticated confirmation.
+	setUsage(18)
+	now = now.Add(time.Minute)
+	high.At, high.Used = now, 80
+	require.NoError(t, store.Observe(ctx, account, high))
+	now = now.Add(time.Minute)
+	partial := high
+	partial.At, partial.Used, partial.ResetAt = now, 20, now.Add(6*24*time.Hour)
+	require.NoError(t, store.Observe(ctx, account, partial))
+	job, err = store.ClaimCheck(ctx)
+	require.NoError(t, err)
+	require.Equal(t, account, job)
+	require.NoError(t, store.FinishCheck(ctx, job, "UPSTREAM_QUERY_FAILED"))
+	now = now.Add(time.Second)
+	partial.At = now
+	require.NoError(t, store.Observe(ctx, account, partial))
+	state, err = store.ResetSync(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, state.Candidate)
+	require.Equal(t, high.ResetAt, *state.NextResetAt)
+	checkUsage(18)
+	now = now.Add(time.Second)
+	partial.At, partial.Source = now, "query"
+	partial.ResetAt = partial.ResetAt.Add(time.Hour)
+	require.NoError(t, store.Observe(ctx, account, partial))
+	state, err = store.ResetSync(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "needs_review", state.Status)
+	require.Equal(t, high.ResetAt, *state.NextResetAt)
+	checkUsage(18)
+	now = now.Add(time.Second)
+	partial.At, partial.ResetAt = now, partial.ResetAt.Add(-time.Hour)
+	require.NoError(t, store.Observe(ctx, account, partial))
+	checkUsage(0)
+	setUsage(18)
+	// A new header carrying the previous cycle cannot re-arm this reset.
+	now = now.Add(time.Minute)
+	high.At = now
+	require.NoError(t, store.Observe(ctx, account, high))
+	now = now.Add(time.Minute)
+	partial.At = now
+	require.NoError(t, store.Observe(ctx, account, partial))
+	checkUsage(18)
+	state, err = store.ResetSync(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, partial.ResetAt, *state.NextResetAt)
+	require.Nil(t, state.Candidate)
+
 	setUsage(50)
 	// The real consume endpoint returns code="reset". Manual redemption must
 	// reset all counters even when the observed percentage is already near zero.
@@ -278,7 +327,7 @@ func TestFleetResetSyncTransactions(t *testing.T) {
 	checkUsage(7)
 	events, err = store.ResetEvents(ctx, id, 0, 20)
 	require.NoError(t, err)
-	require.Len(t, events, 3)
+	require.Len(t, events, 4)
 	require.Equal(t, "manual_credit", events[0].Source)
 	require.NoError(t, store.MarkSynced(ctx, 0, fmt.Sprintf("fleet-credit:%d:%d", op.ID, id)))
 	status, count, err := store.CreditSyncStatus(ctx, op.ID)
@@ -341,6 +390,32 @@ func TestFleetResetSyncTransactions(t *testing.T) {
 	checkUsage(7)
 	now = now.Add(time.Millisecond)
 	rolled.At, rolled.Used, rolled.Source = now, 16, "query"
+	require.NoError(t, store.Observe(ctx, otherAccount, rolled))
+	checkUsage(0)
+
+	// A partial recovery that never got a matching query must not absorb
+	// the following week's natural rollover.
+	setUsage(11)
+	now = now.Add(time.Hour)
+	rolled.At, rolled.Used, rolled.Source = now, 80, "request"
+	require.NoError(t, store.Observe(ctx, otherAccount, rolled))
+	now = now.Add(time.Hour)
+	rolled.At, rolled.ResetAt, rolled.Used = now, now.Add(7*24*time.Hour), 31
+	require.NoError(t, store.Observe(ctx, otherAccount, rolled))
+	job, err = store.ClaimCheck(ctx)
+	require.NoError(t, err)
+	require.Equal(t, otherAccount, job)
+	require.NoError(t, store.FinishCheck(ctx, job, "UPSTREAM_QUERY_FAILED"))
+	now = rolled.ResetAt.Add(time.Hour)
+	rolled.At, rolled.ResetAt, rolled.Used = now, now.Add(7*24*time.Hour), 20
+	require.NoError(t, store.Observe(ctx, otherAccount, rolled))
+	state, err = store.ResetSync(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, state.Candidate)
+	require.Equal(t, "scheduled", state.Candidate.Kind)
+	checkUsage(11)
+	now = now.Add(time.Second)
+	rolled.At, rolled.Source = now, "query"
 	require.NoError(t, store.Observe(ctx, otherAccount, rolled))
 	checkUsage(0)
 }

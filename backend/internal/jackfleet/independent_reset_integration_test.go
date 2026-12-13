@@ -434,9 +434,11 @@ func TestIndependentSchedulePersistsAcrossNaturalRollovers(t *testing.T) {
 	// Reload from the database: cycle information must survive process restart.
 	store = jackfleet.NewStore(db)
 	store.Now = func() time.Time { return now }
-	now = post.ResetAt.Add(time.Second)
+	// The first gateway timestamp can precede the actual rollover by a
+	// second. Direct usage has already consumed 31% of the next window.
+	now = post.ResetAt.Add(-time.Second)
 	rolled := post
-	rolled.At, rolled.ResetAt, rolled.Used, rolled.Source = now, now.Add(7*24*time.Hour), 0, "request"
+	rolled.At, rolled.ResetAt, rolled.Used, rolled.Source = now, now.Add(7*24*time.Hour), 31, "request"
 	require.NoError(t, store.Observe(ctx, account, rolled))
 	var usage float64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT weekly_usage_usd FROM user_subscriptions WHERE id=$1`, sub).Scan(&usage))
@@ -446,6 +448,13 @@ func TestIndependentSchedulePersistsAcrossNaturalRollovers(t *testing.T) {
 	require.NoError(t, store.Observe(ctx, account, rolled))
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT weekly_usage_usd FROM user_subscriptions WHERE id=$1`, sub).Scan(&usage))
 	require.Equal(t, 19., usage, "even a confirmed natural account reset cannot reset independent subscriptions")
+	afterRollover, err := store.ResetSync(ctx, created.FleetID)
+	require.NoError(t, err)
+	require.True(t, afterRollover.IndependentCycle)
+	require.False(t, afterRollover.IndependentResetPending)
+	require.Nil(t, afterRollover.Candidate)
+	require.True(t, afterRollover.Baseline.ResetAt.Equal(rolled.ResetAt))
+	require.True(t, afterRollover.NextResetAt.Equal(base.ResetAt.Add(7*24*time.Hour)))
 	events, err := store.ResetEvents(ctx, created.FleetID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
@@ -483,12 +492,12 @@ func TestIndependentSchedulePersistsAcrossNaturalRollovers(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, stillIndependent.IndependentCycle)
 	// A confirmed extra upstream reset cancels the independent cadence and
-	// restores following. This is the existing early-reset detection signal.
+	// restores following even if the new window is already 20% used.
 	now = now.Add(time.Hour)
 	rolled.At, rolled.Used = now, 30
 	require.NoError(t, store.Observe(ctx, account, rolled))
 	now = now.Add(time.Hour)
-	rolled.At, rolled.Used, rolled.ResetAt, rolled.Source = now, 0, now.Add(7*24*time.Hour), "request"
+	rolled.At, rolled.Used, rolled.ResetAt, rolled.Source = now, 20, now.Add(7*24*time.Hour), "request"
 	require.NoError(t, store.Observe(ctx, account, rolled))
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT weekly_usage_usd FROM user_subscriptions WHERE id=$1`, sub).Scan(&usage))
 	require.Equal(t, 19., usage)

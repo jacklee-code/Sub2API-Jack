@@ -223,12 +223,22 @@ func (s *Store) Observe(ctx context.Context, account int64, o Observation) error
 				v.Rebaseline = true
 			}
 		}
+		// A delayed header from an older cycle must not rewind the baseline
+		// and make a repeat of the current deadline look like another reset.
+		if o.Source == "request" && !v.Rebaseline && v.Baseline != nil && sameIdentity(*v.Baseline, o) && deadlineAdvanced(o, *v.Baseline) {
+			continue
+		}
+		// Once the unconfirmed window itself has rolled over, observe the
+		// current cycle against the last baseline. Never grant both resets.
+		if v.Candidate != nil && v.Status != "confirming" && detectReset(v.Candidate.First, o) == "scheduled" {
+			v.Candidate = nil
+		}
 		status := "watching"
 		if v.Baseline == nil || v.Rebaseline || !sameIdentity(*v.Baseline, o) {
 			v.Baseline = &o
 			v.Candidate = nil
 		} else if v.Candidate != nil {
-			if v.Candidate.Kind == "early" && v.Status != "confirming" && o.Used >= 5 {
+			if v.Status != "confirming" && v.Candidate.supersededBy(o) {
 				v.Baseline = &o
 				v.Candidate = nil
 			} else if o.Source != "query" {
@@ -267,7 +277,9 @@ func (s *Store) Observe(ctx context.Context, account int64, o Observation) error
 		if o.Plan == "" && v.Baseline != nil {
 			o.Plan = v.Baseline.Plan
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE jack_fleet_reset_sync SET baseline=$2,candidate=$3,next_reset_at=COALESCE(independent_reset_due_at,$4),observed_at=$5,status=$6,error_code='',rebaseline=false,independent_reset_pending=false,independent_reset_window=NULL WHERE fleet_id=$1`, id, jsonValue(v.Baseline), jsonValue(v.Candidate), o.ResetAt, o.At, status); e != nil {
+		// A candidate or a rejected query must not postpone the member deadline.
+		// An independent redemption can preserve this date while a check is pending.
+		if _, e = tx.ExecContext(ctx, `UPDATE jack_fleet_reset_sync SET baseline=$2,candidate=$3,next_reset_at=COALESCE(independent_reset_due_at,$4),observed_at=$5,status=$6,error_code='',rebaseline=false,independent_reset_pending=false,independent_reset_window=NULL WHERE fleet_id=$1`, id, jsonValue(v.Baseline), jsonValue(v.Candidate), v.Baseline.ResetAt, o.At, status); e != nil {
 			return e
 		}
 	}
