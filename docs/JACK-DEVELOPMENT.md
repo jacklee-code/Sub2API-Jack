@@ -634,6 +634,12 @@ frames, public usage fallbacks and group policies retain the earlier behavior.
   to control all other headers. Codex quota windows and `x-codex-turn-state` are
   retained, including compact and WebSocket handshakes. Keep the existing
   same-account/cross-account turn-state echo guard; never globally strip state.
+- Successful Codex catalog GETs preserve the public strings at
+  `models[].supported_reasoning_levels[].effort` and
+  `models[].model_messages.guardian_v2.reasoning_effort`. Codex rejects the
+  entire catalog if a level lacks its effort. Keep account and routing fields
+  filtered even inside these objects. Inference responses and errors retain
+  the usual effort masking.
 - Public OpenAI usage omits account ID and effective model/effort fallbacks;
   OpenAI error records retain useful messages with targeted redaction. User filters and sorts
   apply that policy only to OpenAI/unknown-origin rows. Known other providers use

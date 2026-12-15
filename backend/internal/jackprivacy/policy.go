@@ -258,6 +258,16 @@ func CloseReason(ctx context.Context, reason string) string {
 const GenericError = `{"error":{"type":"upstream_error","message":"Request failed"}}`
 
 func (p *Policy) JSON(body []byte) []byte {
+	return p.scrubJSON(body, false)
+}
+
+// CatalogJSON preserves public Codex capability declarations, which are
+// independent of the effort selected for any particular inference request.
+func (p *Policy) CatalogJSON(body []byte) []byte {
+	return p.scrubJSON(body, true)
+}
+
+func (p *Policy) scrubJSON(body []byte, catalog bool) []byte {
 	if !p.Enabled() || p.IsAdmin() {
 		return body
 	}
@@ -272,12 +282,48 @@ func (p *Policy) JSON(body []byte) []byte {
 		return []byte(GenericError)
 	}
 	p.observe(value)
-	p.scrub(value, p.Requested())
+	if catalog {
+		p.scrubCatalog(value)
+	} else {
+		p.scrub(value, p.Requested())
+	}
 	out, err := json.Marshal(value)
 	if err != nil {
 		return []byte(GenericError)
 	}
 	return out
+}
+
+func (p *Policy) scrubCatalog(value any) {
+	// Keep only string values at the two public schema paths. Run the normal
+	// scrubber over every object, including siblings within a reasoning level.
+	type field struct {
+		node       map[string]any
+		key, value string
+	}
+	var keep []field
+	save := func(node map[string]any, key string) {
+		if s, ok := node[key].(string); ok {
+			keep = append(keep, field{node, key, s})
+		}
+	}
+	root, _ := value.(map[string]any)
+	models, _ := root["models"].([]any)
+	for _, entry := range models {
+		model, _ := entry.(map[string]any)
+		levels, _ := model["supported_reasoning_levels"].([]any)
+		for _, item := range levels {
+			level, _ := item.(map[string]any)
+			save(level, "effort")
+		}
+		messages, _ := model["model_messages"].(map[string]any)
+		guardian, _ := messages["guardian_v2"].(map[string]any)
+		save(guardian, "reasoning_effort")
+	}
+	p.scrub(value, p.Requested())
+	for _, f := range keep {
+		f.node[f.key] = f.value
+	}
 }
 
 // ErrorJSON retains the upstream error envelope, including custom codes and
