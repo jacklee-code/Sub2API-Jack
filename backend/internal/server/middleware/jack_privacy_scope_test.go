@@ -179,3 +179,42 @@ func TestJackPrivacyFirstSSEEventArrivesBeforeAnswerCompletes(t *testing.T) {
 	require.Contains(t, first, `"model":"public-model"`)
 	require.NotContains(t, first, "provider-account")
 }
+
+func TestJackPrivacyCodexCatalog(t *testing.T) {
+	const manifest = `{"models":[{"slug":"public","account_id":"secret","supported_reasoning_levels":[{"effort":"low","description":"Fast","upstream_model":"secret"},{"effort":"high","effective_effort":"secret"}],"model_messages":{"guardian_v2":{"reasoning_effort":"medium","account_id":"secret"}},"reasoning":{"effort":"secret"}}],"upstream_model":"secret"}`
+	const public = `{"models":[{"slug":"public","supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"high"}],"model_messages":{"guardian_v2":{"reasoning_effort":"medium"}},"reasoning":{}}]}`
+	for _, tc := range []struct {
+		url     string
+		status  int
+		catalog bool
+	}{
+		{"/v1/models?client_version=0.178.0", 200, true},
+		{"/models?format=codex", 200, true},
+		{"/backend-api/codex/models", 200, true},
+		{"/v1/models", 200, false},
+		{"/v1/models?format=codex", 403, false},
+		{"/v1/responses?format=codex", 200, false},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			r := gin.New()
+			r.Use(JackRoutingPrivacy())
+			path, _, _ := strings.Cut(tc.url, "?")
+			r.GET(path, func(c *gin.Context) {
+				c.Set(string(ContextKeyUserRole), service.RoleUser)
+				c.Set(string(ContextKeyAPIKey), &service.APIKey{Group: &service.Group{Platform: service.PlatformOpenAI}})
+				c.Header("X-Account-Id", "secret")
+				c.Data(tc.status, "application/json", []byte(manifest))
+			})
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
+			require.Equal(t, tc.status, rec.Code)
+			require.Empty(t, rec.Header().Get("X-Account-Id"))
+			require.NotContains(t, rec.Body.String(), "secret")
+			if tc.catalog {
+				require.JSONEq(t, public, rec.Body.String())
+			} else {
+				require.NotContains(t, rec.Body.String(), "effort")
+			}
+		})
+	}
+}

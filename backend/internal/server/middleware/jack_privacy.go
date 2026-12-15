@@ -263,6 +263,19 @@ func (w *jackPrivacyWriter) Flush() {
 		w.ResponseWriter.Flush()
 	}
 }
+func (w *jackPrivacyWriter) isCodexCatalog() bool {
+	if w.status != http.StatusOK || w.c.Request.Method != http.MethodGet {
+		return false
+	}
+	switch w.c.FullPath() {
+	case "/backend-api/codex/models":
+		return true
+	case "/v1/models", "/models":
+		return w.c.Query("format") == "codex" || w.c.Query("client_version") != ""
+	}
+	return false
+}
+
 func (w *jackPrivacyWriter) finish() {
 	if w.hijacked {
 		return
@@ -314,6 +327,8 @@ func (w *jackPrivacyWriter) finish() {
 		body = []byte(jackprivacy.GenericError)
 	} else if w.policy.IsGateway() && w.status >= 400 {
 		body = w.policy.ErrorJSON(body)
+	} else if w.isCodexCatalog() {
+		body = w.policy.CatalogJSON(body)
 	} else {
 		body = w.policy.JSON(body)
 	}
