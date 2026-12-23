@@ -83,6 +83,16 @@ func writeJackTestArchive(t *testing.T, dir, version string, body []byte) {
 	require.NoError(t, gz.Close())
 	require.NoError(t, f.Close())
 }
+
+// The copied test executable is also the rollback candidate. Give that child
+// the same -version preflight entrypoint as the real server before testing parses flags.
+func init() {
+	if os.Getenv("JACK_UPDATE_HELPER") != "" && len(os.Args) == 2 && os.Args[1] == "-version" {
+		fmt.Println("0.2.13-jack.1")
+		os.Exit(0)
+	}
+}
+
 func TestJackAtomicUpdateAndRollback(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux executable replacement")
@@ -97,11 +107,7 @@ func TestJackAtomicUpdateAndRollback(t *testing.T) {
 			dir := t.TempDir()
 			helper := filepath.Join(dir, "sub2api")
 			require.NoError(t, os.WriteFile(helper, original, 0755))
-			updated := []byte("#!/bin/sh\necho updated-jack\n")
-			if mode == "bundle" {
-				updated = bundledBinary
-			}
-			writeJackTestArchive(t, dir, "0.2.13-jack.2", updated)
+			writeJackTestArchive(t, dir, "0.2.13-jack.2", bundledBinary)
 			writeJackTestArchive(t, dir, "0.2.13-jack.1", original)
 			cmd := exec.Command(helper, "-test.run=^TestJackUpdateHelper$", "-test.v")
 			cmd.Env = append(os.Environ(), "JACK_UPDATE_HELPER="+mode, "JACK_UPDATE_TEST_DIR="+dir)
@@ -158,7 +164,7 @@ func TestJackUpdateHelper(t *testing.T) {
 		require.NoError(t, e, string(output))
 		require.Contains(t, string(output), fmt.Sprintf("bundle-sha=%x", sha256.Sum256([]byte(jackPricingProbeData))))
 	} else {
-		require.Contains(t, string(data), "updated-jack")
+		require.Contains(t, string(data), jackPricingProbeData)
 	}
 	svc.currentVersion = "0.2.13-jack.2"
 	client.version = "0.2.13-jack.1"

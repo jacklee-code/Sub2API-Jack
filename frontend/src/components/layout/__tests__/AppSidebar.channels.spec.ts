@@ -25,6 +25,9 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({})
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/composables/useChatUnread', () => ({
+  useChatUnread: () => ({ unreadCount: { value: 0 } })
+}))
 vi.mock('@/composables/useBatchImageAccess', () => ({
   useBatchImageAccess: () => ({ canUseBatchImage: { value: false }, refreshBatchImageAccess: vi.fn() })
 }))
