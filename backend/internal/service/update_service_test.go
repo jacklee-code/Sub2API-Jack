@@ -3,8 +3,20 @@
 package service
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,4 +196,162 @@ func TestUpdateServiceRollbackToVersionAcceptsVPrefix(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrRollbackVersionNotAllowed)
 	require.Contains(t, err.Error(), "no compatible release found")
+}
+
+type downloadableGitHubClientStub struct {
+	updateServiceGitHubClientStub
+	archiveBytes []byte
+	archiveName  string
+	manifest     JackReleaseManifest
+}
+
+func (s *downloadableGitHubClientStub) DownloadFile(_ context.Context, _, dest string, _ int64) error {
+	return os.WriteFile(dest, s.archiveBytes, 0o600)
+}
+
+func (s *downloadableGitHubClientStub) FetchChecksumFile(_ context.Context, url string) ([]byte, error) {
+	if strings.HasSuffix(url, "/jack-release.json") {
+		return json.Marshal(s.manifest)
+	}
+	sum := sha256.Sum256(s.archiveBytes)
+	return []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), s.archiveName)), nil
+}
+
+func buildTarGzWithBinary(t *testing.T, name string, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name:     name,
+		Mode:     0o755,
+		Size:     int64(len(payload)),
+		Typeflag: tar.TypeReg,
+	}))
+	_, err := tw.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gzw.Close())
+	return buf.Bytes()
+}
+
+func buildZipWithBinary(t *testing.T, name string, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(name)
+	require.NoError(t, err)
+	_, err = w.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
+func TestUpdateServiceExtractBinarySupportsTarGzAndZip(t *testing.T) {
+	svc := NewUpdateService(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{}, "0.1.0", "release")
+	dir := t.TempDir()
+
+	t.Run("tar.gz extraction", func(t *testing.T) {
+		archivePath := filepath.Join(dir, "sub2api_linux_amd64.tar.gz")
+		require.NoError(t, os.WriteFile(archivePath, buildTarGzWithBinary(t, "sub2api", []byte("tar-binary")), 0o600))
+		dest := filepath.Join(dir, "out-tar")
+		require.NoError(t, svc.extractBinary(archivePath, dest))
+		got, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		require.Equal(t, []byte("tar-binary"), got)
+	})
+
+	t.Run("windows zip extraction", func(t *testing.T) {
+		archivePath := filepath.Join(dir, "sub2api_windows_amd64.zip")
+		require.NoError(t, os.WriteFile(archivePath, buildZipWithBinary(t, "sub2api.exe", []byte("zip-binary")), 0o600))
+		dest := filepath.Join(dir, "out-zip.exe")
+		require.NoError(t, svc.extractBinary(archivePath, dest))
+		got, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		require.Equal(t, []byte("zip-binary"), got)
+	})
+
+	t.Run("zip path traversal rejected", func(t *testing.T) {
+		archivePath := filepath.Join(dir, "evil.zip")
+		require.NoError(t, os.WriteFile(archivePath, buildZipWithBinary(t, "../sub2api", []byte("evil")), 0o600))
+		dest := filepath.Join(dir, "out-evil")
+		require.ErrorContains(t, svc.extractBinary(archivePath, dest), "path traversal")
+	})
+}
+
+func newDownloadableJackRelease(t *testing.T, version string, payload []byte) *downloadableGitHubClientStub {
+	t.Helper()
+	oldRuntime := JackRuntimeID
+	t.Cleanup(func() { JackRuntimeID = oldRuntime })
+	JackRuntimeID = "test-runtime"
+	archiveName := fmt.Sprintf("sub2api_%s_%s_%s.tar.gz", version, runtime.GOOS, runtime.GOARCH)
+	baseURL := "https://github.com/" + githubRepo + "/releases/download/v" + version + "/"
+	release := &GitHubRelease{TagName: "v" + version}
+	for _, name := range []string{archiveName, "checksums.txt", "jack-release.json"} {
+		release.Assets = append(release.Assets, GitHubAsset{Name: name, BrowserDownloadURL: baseURL + name})
+	}
+	return &downloadableGitHubClientStub{
+		archiveBytes:                  buildTarGzWithBinary(t, "sub2api", payload),
+		archiveName:                   archiveName,
+		manifest:                      JackReleaseManifest{Format: 1, Version: version, UpstreamVersion: jackBase(version), RuntimeID: JackRuntimeID, SchemaEpoch: 1},
+		updateServiceGitHubClientStub: updateServiceGitHubClientStub{release: release, recentReleases: []*GitHubRelease{release}},
+	}
+}
+
+func TestUpdateServicePerformUpdateRejectsUnverifiedBinaryAndPreservesCurrent(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "sub2api")
+	originalBytes := []byte("original-valid-binary")
+	require.NoError(t, os.WriteFile(exePath, originalBytes, 0o755))
+
+	gh := newDownloadableJackRelease(t, "0.2.0-jack.2", []byte("corrupted-or-wrong-arch-payload-that-is-not-a-valid-executable-at-all"))
+	svc := NewUpdateService(&updateServiceCacheStub{}, gh, "0.2.0-jack.1", "release")
+	svc.executablePathFn = func() (string, error) { return exePath, nil }
+	// Use real production verifier: badPayload is neither ELF/Mach-O/PE nor runnable.
+	err := svc.PerformUpdate(context.Background())
+	require.ErrorContains(t, err, "binary verification failed")
+
+	// Original binary must remain completely untouched and no stale backup created.
+	afterBytes, readErr := os.ReadFile(exePath)
+	require.NoError(t, readErr)
+	require.Equal(t, originalBytes, afterBytes)
+	_, backupErr := os.Stat(exePath + ".backup")
+	require.True(t, os.IsNotExist(backupErr))
+}
+
+func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *testing.T) {
+	exePath := filepath.Join(t.TempDir(), "sub2api")
+	original, updated := []byte("installed"), []byte("updated")
+	require.NoError(t, os.WriteFile(exePath, original, 0o755))
+	gh := newDownloadableJackRelease(t, "0.2.0-jack.2", updated)
+	svc := NewUpdateService(&updateServiceCacheStub{}, gh, "0.2.0-jack.1", "release")
+	svc.executablePathFn = func() (string, error) { return exePath, nil }
+	read := func(path string) []byte {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return data
+	}
+	var events []string
+	svc.verifyBinaryFn = func(_ context.Context, path string) error {
+		events = append(events, "verify "+string(read(path)))
+		return nil
+	}
+	svc.beforeUpdate = func(context.Context) error {
+		events = append(events, "backup "+string(read(exePath)))
+		return nil
+	}
+
+	ctx := context.Background()
+	require.NoError(t, svc.PerformUpdate(ctx))
+	require.Equal(t, updated, read(exePath))
+	require.Equal(t, original, read(exePath+".backup"))
+	require.Error(t, svc.Rollback(), "raw backup must not bypass Jack compatibility checks")
+
+	// Select an eligible release before restarting, while the old inode is still running.
+	svc.currentVersion = "0.2.0-jack.2"
+	svc.githubClient = newDownloadableJackRelease(t, "0.2.0-jack.1", original)
+	require.NoError(t, svc.RollbackToVersion(ctx, "0.2.0-jack.1"))
+	require.Equal(t, original, read(exePath))
+	require.Equal(t, updated, read(exePath+".backup"))
+	require.Equal(t, []string{"verify updated", "backup installed", "verify installed", "backup updated"}, events)
 }
