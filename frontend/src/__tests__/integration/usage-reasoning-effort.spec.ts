@@ -370,6 +370,8 @@ describe('usage reasoning effort page display', () => {
     await adminWrapper.get('[data-testid="usage-column-toggle-reasoning_effort"]').trigger('click')
     await flushPromises()
 
+    expect(reasoningCellText(adminWrapper)).toBe('Persistent')
+    await adminWrapper.get('[data-testid="usage-show-mappings"]').trigger('click')
     const adminCell = reasoningCellText(adminWrapper)
     expect(adminCell).toContain('Persistent')
     expect(adminCell).toContain('High')
