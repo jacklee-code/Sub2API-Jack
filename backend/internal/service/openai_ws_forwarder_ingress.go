@@ -281,7 +281,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				nil,
 			)
 		}
-		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
+		persistent := JackPersistentTurn(trimmed)
+		effortHooks := jackTurnCeilingHooks(hooks, persistent)
+		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, effortHooks); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 		} else {
 			normalized = next
@@ -416,7 +418,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		requestModel := originalModel
 		if hooks != nil && hooks.MapRequestModel != nil {
-			mappedModel, mapErr := hooks.MapRequestModel(turn, originalModel)
+			mappedModel, mapErr := hooks.MapRequestModel(turn, originalModel, persistent)
 			if mapErr != nil {
 				return openAIWSClientPayload{}, mapErr
 			}
@@ -424,7 +426,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				requestModel = mappedModel
 			}
 		}
-		upstreamModel := normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestModel))
+		upstreamModel := originalModel
+		if !persistent {
+			upstreamModel = normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestModel))
+		}
 		requestedReasoningEffort := ResolveRequestedReasoningEffort(trimmed, originalModel, upstreamModel)
 		if modelMissing || upstreamModel != originalModel {
 			next, setErr := applyPayloadMutation(normalized, "model", upstreamModel)
@@ -433,7 +438,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			normalized = next
 		}
-		if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(normalized, upstreamModel, hooks); policyErr != nil {
+		if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(normalized, upstreamModel, effortHooks); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 		} else {
 			normalized = next

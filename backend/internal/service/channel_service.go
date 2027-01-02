@@ -629,7 +629,7 @@ func (s *ChannelService) ResolveChannelMapping(ctx context.Context, groupID int6
 	if lk == nil {
 		return ChannelMappingResult{MappedModel: model}
 	}
-	return resolveMapping(lk, groupID, model)
+	return jackChannelMapping(ctx, model, resolveMapping(lk, groupID, model))
 }
 
 // IsModelRestricted 检查模型是否被渠道限制。
@@ -657,7 +657,7 @@ func (s *ChannelService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	if lk == nil {
 		return ChannelMappingResult{MappedModel: model}, false
 	}
-	return resolveMapping(lk, *groupID, model), false
+	return jackChannelMapping(ctx, model, resolveMapping(lk, *groupID, model)), false
 }
 
 // resolveMapping 基于已查找的渠道信息解析模型映射。

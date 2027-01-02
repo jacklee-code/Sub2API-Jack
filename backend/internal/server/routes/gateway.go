@@ -703,7 +703,11 @@ func compositeTargetPlatformMiddleware(
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
 		if model != "" {
-			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			endpoint := compositeRouteEndpointForPath(c.Request.URL.Path)
+			if (endpoint == service.CompositeRouteEndpointResponses || endpoint == service.CompositeRouteEndpointChatCompletions) && service.JackPersistentTurn(body) {
+				c.Request = c.Request.WithContext(service.WithJackPersistentTurn(c.Request.Context(), true))
+			}
+			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, endpoint)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 				c.Abort()

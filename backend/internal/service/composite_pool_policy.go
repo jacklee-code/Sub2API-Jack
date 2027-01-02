@@ -103,7 +103,7 @@ func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestriction(ctx contex
 		if account.Platform == PlatformAntigravity {
 			upstreamModel = mapAntigravityModel(account, effectiveModel)
 		} else {
-			upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, effectiveModel, requireCompact)
+			upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(jackPersistentAccount(ctx, account), effectiveModel, requireCompact)
 		}
 		if upstreamModel != "" && s.channelService != nil && s.channelService.IsModelRestricted(ctx, *groupID, upstreamModel) {
 			return false, true

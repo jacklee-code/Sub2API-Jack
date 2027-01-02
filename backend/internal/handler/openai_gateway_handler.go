@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3348,6 +3349,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
+	firstPersistent := service.JackPersistentTurn(firstMessage)
+	c.Request = c.Request.WithContext(service.WithJackPersistentTurn(c.Request.Context(), firstPersistent))
 	wsRouteModel := reqModel
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 		decision, resolveErr := h.compositeResolver.Resolve(c.Request.Context(), apiKey.Group.ID, reqModel, service.CompositeRouteEndpointResponses)
@@ -3948,12 +3951,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				return nil
 			},
-			MapRequestModel: func(turn int, originalModel string) (string, error) {
+			MapRequestModel: func(turn int, originalModel string, persistent bool) (string, error) {
 				model := strings.TrimSpace(originalModel)
 				if model == "" {
 					model = reqModel
 				}
 				setOpsRequestContext(c, model, true)
+				turnCtx := service.WithJackPersistentTurn(wsAttemptCtx, persistent)
 				routeModel := model
 				if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 					// The account, target platform and route context are connection-scoped.
@@ -3962,8 +3966,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return "", newOpenAIWSUnsupportedModelSwitchError(model)
 					}
 					routeModel = wsRouteModel
+					if persistent != firstPersistent {
+						// The model policy can change between turns, but an established socket cannot change providers.
+						decision, err := h.compositeResolver.Resolve(turnCtx, apiKey.Group.ID, model, service.CompositeRouteEndpointResponses)
+						if err != nil || !decision.Matched || (decision.TargetPlatform != "" && decision.TargetPlatform != account.Platform) || (len(decision.CandidatePlatforms) > 0 && !slices.Contains(decision.CandidatePlatforms, account.Platform)) {
+							return "", newOpenAIWSUnsupportedModelSwitchError(model)
+						}
+						routeModel = model
+						if !persistent && decision.UpstreamModel != "" {
+							routeModel = decision.UpstreamModel
+						}
+					}
 				}
-				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(wsAttemptCtx, apiKey.GroupID, routeModel)
+				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(turnCtx, apiKey.GroupID, routeModel)
 				mappedModelUnchanged := false
 				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < turn {
 					mappedModelUnchanged = strings.TrimSpace(previous.mapping.MappedModel) == strings.TrimSpace(mapping.MappedModel)

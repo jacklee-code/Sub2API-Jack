@@ -32,7 +32,7 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 		{"Astra Max", "gpt-6.3-astra", "xhigh", "max", "max", "", "max", "max"},
 		{"Astra capped", "gpt-6.3-astra", "low", "max", "max", "high", "high", "high"},
 		{"Astra persistent unbounded", "gpt-6.3-astra", "low", "disabled", "persistent", "", "disabled", "persistent"},
-		{"Astra persistent capped", "gpt-6.3-astra", "low", "disabled", "persistent", "high", "high", "high"},
+		{"Astra persistent bypasses ceiling", "gpt-6.3-astra", "low", "disabled", "persistent", "high", "disabled", "persistent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const input = `[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":%q}}]`
@@ -60,14 +60,13 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 
 func TestOpenAIResponsesUsageReportsPersistentModesAndAliases(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		upstreamModel  string
-		body           string
-		ceiling        string
-		modelMapping   map[string]any
-		wantRequested  string
-		wantForwarded  string
-		wantAdminArrow string
+		name          string
+		upstreamModel string
+		body          string
+		ceiling       string
+		modelMapping  map[string]any
+		wantRequested string
+		wantForwarded string
 	}{
 		{
 			name:          "codex cli top-level disabled unbounded",
@@ -77,13 +76,12 @@ func TestOpenAIResponsesUsageReportsPersistentModesAndAliases(t *testing.T) {
 			wantForwarded: "persistent",
 		},
 		{
-			name:           "codex cli top-level disabled downgraded",
-			upstreamModel:  "gpt-6.3-astra",
-			body:           `{"model":"gpt-6.3-astra","input":"hello","reasoning":{"effort":"disabled"}}`,
-			ceiling:        "high",
-			wantRequested:  "persistent",
-			wantForwarded:  "high",
-			wantAdminArrow: "high",
+			name:          "codex cli top-level disabled ignores ceiling",
+			upstreamModel: "gpt-6.3-astra",
+			body:          `{"model":"gpt-6.3-astra","input":"hello","reasoning":{"effort":"disabled"}}`,
+			ceiling:       "high",
+			wantRequested: "persistent",
+			wantForwarded: "persistent",
 		},
 		{
 			name:          "public responses experimental.persistent unbounded",
@@ -93,46 +91,38 @@ func TestOpenAIResponsesUsageReportsPersistentModesAndAliases(t *testing.T) {
 			wantForwarded: "persistent",
 		},
 		{
-			name:           "public responses experimental.persistent downgraded",
-			upstreamModel:  "gpt-6.3-astra",
-			body:           `{"model":"gpt-6.3-astra","input":"hello","tools":[{"type":"clock"}],"reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`,
-			ceiling:        "max",
-			wantRequested:  "persistent",
-			wantForwarded:  "max",
-			wantAdminArrow: "max",
+			name:          "public responses experimental.persistent ignores ceiling",
+			upstreamModel: "gpt-6.3-astra",
+			body:          `{"model":"gpt-6.3-astra","input":"hello","tools":[{"type":"clock"}],"reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`,
+			ceiling:       "max",
+			wantRequested: "persistent",
+			wantForwarded: "persistent",
 		},
 		{
-			name:           "aliased model mapped to gpt-6.3-astra downgraded",
-			upstreamModel:  "gpt-6.3-astra",
-			body:           `{"model":"public","input":"hello","reasoning":{"effort":"disabled"}}`,
-			ceiling:        "high",
-			modelMapping:   map[string]any{"public": "gpt-6.3-astra"},
-			wantRequested:  "persistent",
-			wantForwarded:  "high",
-			wantAdminArrow: "high",
+			name:          "aliased model bypasses mapping to gpt-6.3-astra ignores ceiling",
+			upstreamModel: "gpt-6.3-astra",
+			body:          `{"model":"public","input":"hello","reasoning":{"effort":"disabled"}}`,
+			ceiling:       "high",
+			modelMapping:  map[string]any{"public": "gpt-6.3-astra"},
 		},
 		{
-			name:           "aliased experimental.persistent mapped to gpt-6.3-astra downgraded",
-			upstreamModel:  "gpt-6.3-astra",
-			body:           `{"model":"public","input":"hello","tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`,
-			ceiling:        "high",
-			modelMapping:   map[string]any{"public": "gpt-6.3-astra"},
-			wantRequested:  "persistent",
-			wantForwarded:  "high",
-			wantAdminArrow: "high",
+			name:          "aliased experimental.persistent bypasses mapping to gpt-6.3-astra ignores ceiling",
+			upstreamModel: "gpt-6.3-astra",
+			body:          `{"model":"public","input":"hello","tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`,
+			ceiling:       "high",
+			modelMapping:  map[string]any{"public": "gpt-6.3-astra"},
 		},
 		{
-			name:           "aliased experimental.persistent with low effort mapped to gpt-6.3-astra downgraded",
-			upstreamModel:  "gpt-6.3-astra",
-			body:           `{"model":"public","input":"hello","tools":[{"type":"clock"}],"reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`,
-			ceiling:        "high",
-			modelMapping:   map[string]any{"public": "gpt-6.3-astra"},
-			wantRequested:  "persistent",
-			wantForwarded:  "high",
-			wantAdminArrow: "high",
+			name:          "aliased experimental.persistent with low effort bypasses mapping to gpt-6.3-astra ignores ceiling",
+			upstreamModel: "gpt-6.3-astra",
+			body:          `{"model":"public","input":"hello","tools":[{"type":"clock"}],"reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`,
+			ceiling:       "high",
+			modelMapping:  map[string]any{"public": "gpt-6.3-astra"},
+			wantRequested: "low",
+			wantForwarded: "low",
 		},
 		{
-			name:          "aliased experimental.persistent with low effort mapped to non-gpt63 keeps low",
+			name:          "aliased experimental.persistent with low effort bypasses mapping to non-gpt63 keeps low",
 			upstreamModel: "gpt-6.2-astra",
 			body:          `{"model":"public","input":"hello","reasoning":{"effort":"low","experimental":{"persistent":{"deadline":"24h"}}}}`,
 			ceiling:       "high",
@@ -141,7 +131,7 @@ func TestOpenAIResponsesUsageReportsPersistentModesAndAliases(t *testing.T) {
 			wantForwarded: "low",
 		},
 		{
-			name:          "aliased model mapped to non-gpt63 ignores disabled",
+			name:          "aliased model bypasses mapping to non-gpt63 ignores disabled",
 			upstreamModel: "gpt-6.2-astra",
 			body:          `{"model":"public","input":"hello","reasoning":{"effort":"disabled"}}`,
 			ceiling:       "high",
@@ -149,7 +139,9 @@ func TestOpenAIResponsesUsageReportsPersistentModesAndAliases(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, usage := captureResponsesEffortUsage(t, tc.upstreamModel, tc.body, tc.ceiling, tc.modelMapping)
+			wire, usage := captureResponsesEffortUsage(t, tc.upstreamModel, tc.body, tc.ceiling, tc.modelMapping)
+			require.Equal(t, gjson.Get(tc.body, "model").String(), gjson.GetBytes(wire, "model").String())
+			require.JSONEq(t, gjson.Get(tc.body, "reasoning").Raw, gjson.GetBytes(wire, "reasoning").Raw)
 			user := dto.UsageLogFromService(usage)
 			admin := dto.UsageLogFromServiceAdmin(usage)
 			if tc.wantRequested == "" {
@@ -168,12 +160,7 @@ func TestOpenAIResponsesUsageReportsPersistentModesAndAliases(t *testing.T) {
 			require.Equal(t, tc.wantRequested, *user.ReasoningEffort)
 			require.NotNil(t, admin.ReasoningEffort)
 			require.Equal(t, tc.wantRequested, *admin.ReasoningEffort)
-			if tc.wantAdminArrow == "" {
-				require.Nil(t, admin.UpstreamReasoningEffort)
-			} else {
-				require.NotNil(t, admin.UpstreamReasoningEffort)
-				require.Equal(t, tc.wantAdminArrow, *admin.UpstreamReasoningEffort)
-			}
+			require.Nil(t, admin.UpstreamReasoningEffort)
 		})
 	}
 }
@@ -355,5 +342,18 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestJackPersistentKeepsOriginalModelAndEffort(t *testing.T) {
+	const src = "gpt-6.3-astra"
+	const dst = "gpt-6.2-sol"
+	for _, tc := range []struct{ effort, model, forwarded string }{
+		{"max", dst, "high"}, {"disabled", src, "disabled"}, {"medium", dst, "medium"},
+	} {
+		body := fmt.Sprintf(`{"model":%q,"input":"hello","reasoning":{"effort":%q}}`, src, tc.effort)
+		wire, _ := captureResponsesEffortUsage(t, tc.model, body, "high", map[string]any{src: dst})
+		require.Equal(t, tc.model, gjson.GetBytes(wire, "model").String())
+		require.Equal(t, tc.forwarded, gjson.GetBytes(wire, "reasoning.effort").String())
 	}
 }

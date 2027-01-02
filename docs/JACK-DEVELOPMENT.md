@@ -77,6 +77,22 @@ automation boundaries, fresh-clone setup, validation and failure handling.
 not maintain separate release rules. This guide contains the implementation and
 recovery details referenced by that workflow.
 
+## Persistent turns
+
+Administrators can keep a general model mapping such as `gpt-6.3-astra` to
+`gpt-6.2-sol`. For Persistent turns the gateway keeps the requested model
+and reasoning settings through composite, channel and account routing. The
+group's fixed reasoning ceiling and effort mappings apply to ordinary turns.
+No per-model exception or client setting is needed.
+
+The OpenAI HTTP and WebSocket paths detect Codex's `disabled` effort and the
+Responses `reasoning.experimental.persistent` object independently of model
+version. The latest recognized `configuration_update` takes precedence over
+a cached top-level effort. Each WebSocket turn is evaluated separately.
+The group must still allow the original model, and an eligible upstream must
+serve it. A connection that would have to change providers needs to reconnect.
+Authentication, model allowlists, quota and billing checks still apply.
+
 ## OpenAI Fast model aliases
 
 An OpenAI channel can publish a Fast option beside a base model in the Codex

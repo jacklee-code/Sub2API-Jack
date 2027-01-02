@@ -266,7 +266,7 @@ type OpenAIWSIngressHooks struct {
 	BeforeRequest           func(turn int, payload []byte, originalModel string) error
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
-	MapRequestModel func(turn int, originalModel string) (string, error)
+	MapRequestModel func(turn int, originalModel string, persistent bool) (string, error)
 	// RequestServiceTier is evaluated after MapRequestModel on each turn.
 	RequestServiceTier func(turn int) string
 	AfterTurn          func(turn int, result *OpenAIForwardResult, turnErr error)
