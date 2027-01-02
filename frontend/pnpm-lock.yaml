@@ -13,6 +13,7 @@ overrides:
   follow-redirects@<1.16.2: '>=1.16.2'
   decode-uri-component@<0.5.1: '>=0.5.1'
   parse5@<8.1.1: '>=8.1.1'
+  es-toolkit@<1.53.1: ^1.53.1
 
 importers:
 
@@ -34,7 +35,7 @@ importers:
         specifier: ^10.7.0
         version: 10.11.1(vue@3.5.43(typescript@5.6.3))
       axios:
-        specifier: ^1.20.0
+        specifier: ^1.21.0
         version: 1.23.0
       chart.js:
         specifier: ^4.4.1
