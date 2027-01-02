@@ -107,7 +107,7 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 		return decision, nil
 	}
 
-	if r != nil && r.repo != nil && groupID > 0 {
+	if r != nil && r.repo != nil && groupID > 0 && !JackPersistentContext(ctx) {
 		routes, err := r.repo.ListByGroup(ctx, groupID, false)
 		if err != nil {
 			return decision, fmt.Errorf("list composite routes: %w", err)

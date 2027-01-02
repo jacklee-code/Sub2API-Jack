@@ -225,6 +225,10 @@ func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.
 }
 
 func applyBoundOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte, model string) ([]byte, bool, error) {
+	if c != nil && c.Request != nil && service.JackPersistentTurn(body) {
+		c.Request = c.Request.WithContext(service.WithJackPersistentTurn(c.Request.Context(), true))
+		return body, false, nil
+	}
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
 		return body, false, nil

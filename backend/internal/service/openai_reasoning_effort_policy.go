@@ -584,6 +584,9 @@ func WithOpenAIReasoningEffortPolicyForMessages(ctx context.Context, body []byte
 // ApplyOpenAIReasoningEffortPolicyFromContext applies a policy previously bound
 // to the request. An unbound request is returned byte-for-byte unchanged.
 func ApplyOpenAIReasoningEffortPolicyFromContext(ctx context.Context, body []byte) ([]byte, bool, error) {
+	if JackPersistentContext(ctx) {
+		return body, false, nil
+	}
 	if ctx == nil {
 		return body, false, nil
 	}
@@ -913,6 +916,9 @@ func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *
 // upstreamModel is resolved (after channel/account model_mapping), without
 // re-applying ReasoningEffortMappings.
 func enforceOpenAIGPT63PersistentCeilingFromContext(ctx context.Context, account *Account, upstreamModel string, body []byte) ([]byte, bool, error) {
+	if JackPersistentContext(ctx) {
+		return body, false, nil
+	}
 	if account == nil || account.Platform != PlatformOpenAI || openai.GPT63ModelID(upstreamModel) == "" {
 		return body, false, nil
 	}

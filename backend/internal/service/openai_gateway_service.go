@@ -713,7 +713,7 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 	if account.Platform == PlatformAntigravity {
 		upstreamModel = mapAntigravityModel(account, requestedModel)
 	} else {
-		upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
+		upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(jackPersistentAccount(ctx, account), requestedModel, requireCompact)
 	}
 	if upstreamModel == "" {
 		return false
